@@ -57,6 +57,12 @@ jobs:
         run: cmake --build build-vk --parallel
 
       - name: Run cyntc-tests-cpu & cyntc-tests-vulkan (Lavapipe)
-        env:
-          VK_ICD_FILENAMES: /usr/share/vulkan/icd.d/lvp_icd.x86_64.json
-        run: ctest --test-dir build-vk --output-on-failure
+        run: |
+          icd=$(find /usr/share/vulkan/icd.d -maxdepth 1 -name 'lvp_icd*.json' -print -quit)
+          if [ -z "$icd" ]; then
+            echo "Mesa Lavapipe ICD manifest not found" >&2
+            exit 1
+          fi
+          echo "Using Mesa Lavapipe manifest: $icd"
+          VK_DRIVER_FILES="$icd" VK_ICD_FILENAMES="$icd" \
+            ctest --test-dir build-vk --output-on-failure
