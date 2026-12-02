@@ -1,0 +1,62 @@
+name: CyNTC CI
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+
+jobs:
+  cpu-headless:
+    name: CPU-only headless (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        os: [ ubuntu-24.04, windows-2022 ]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up MSVC
+        if: runner.os == 'Windows'
+        uses: ilammy/msvc-dev-cmd@v1
+
+      - name: Configure (CPU-only, zero Vulkan)
+        run: >
+          cmake -B build-cpu -G Ninja
+          -DCMAKE_BUILD_TYPE=Release
+          -DCYNTC_ENABLE_VULKAN=OFF
+          -DCYNTC_BUILD_TESTS=ON
+          -DCYNTC_BUILD_CLI=ON
+
+      - name: Build
+        run: cmake --build build-cpu --parallel
+
+      - name: Run cyntc-tests-cpu
+        run: ctest --test-dir build-cpu --output-on-failure
+
+  vulkan-lavapipe:
+    name: Vulkan + Slang (Linux Mesa Lavapipe)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Ninja & Mesa Vulkan Lavapipe
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build libvulkan1 mesa-vulkan-drivers
+
+      - name: Configure (Vulkan + Slang auto-fetch)
+        run: >
+          cmake -B build-vk -G Ninja
+          -DCMAKE_BUILD_TYPE=Release
+          -DCYNTC_ENABLE_VULKAN=ON
+          -DCYNTC_FETCH_SLANG=ON
+          -DCYNTC_BUILD_TESTS=ON
+          -DCYNTC_BUILD_BENCH=ON
+
+      - name: Build (C++20 + slangc SPIR-V)
+        run: cmake --build build-vk --parallel
+
+      - name: Run cyntc-tests-cpu & cyntc-tests-vulkan (Lavapipe)
+        env:
+          VK_ICD_FILENAMES: /usr/share/vulkan/icd.d/lvp_icd.x86_64.json
+        run: ctest --test-dir build-vk --output-on-failure

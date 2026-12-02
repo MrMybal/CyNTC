@@ -1,0 +1,104 @@
+#include <doctest/doctest.h>
+#include <cyntc/core/container.hpp>
+#include <cyntc/core/format.hpp>
+
+#include <cstring>
+#include <vector>
+
+TEST_CASE("FP16 deterministic conversion round-trip") {
+    const float samples[] = {0.0f, -0.0f, 1.0f, -1.0f, 0.5f, 0.25f, 3.140625f, -12.5f, 0.0009765625f};
+    for (float v : samples) {
+        const uint16_t h = cyntc::floatToHalf(v);
+        const float back = cyntc::halfToFloat(h);
+        CHECK(back == doctest::Approx(v).epsilon(1e-3));
+    }
+}
+
+TEST_CASE("CNTC container binary round-trip, alignment, shared MLP bank, and CRC32 validation") {
+    cyntc::CntcAsset asset{};
+    asset.header.width = 64;
+    asset.header.height = 64;
+    asset.header.num_channels = 8;
+
+    cyntc::CntcTextureDesc t0{};
+    std::strcpy(t0.name, "albedo");
+    t0.first_channel = 0;
+    t0.channel_count = 4;
+    t0.color_space = static_cast<uint8_t>(cyntc::ColorSpace::SRGB);
+    t0.desktop_format = static_cast<uint8_t>(cyntc::DesktopFormat::BC7);
+    t0.arm_format = static_cast<uint8_t>(cyntc::ArmFormat::ASTC_4x4);
+
+    cyntc::CntcTextureDesc t1{};
+    std::strcpy(t1.name, "normal_orm");
+    t1.first_channel = 4;
+    t1.channel_count = 4;
+    t1.color_space = static_cast<uint8_t>(cyntc::ColorSpace::NormalXY);
+    t1.desktop_format = static_cast<uint8_t>(cyntc::DesktopFormat::BC5);
+    t1.arm_format = static_cast<uint8_t>(cyntc::ArmFormat::ASTC_6x6);
+    asset.textures = {t0, t1};
+
+    asset.grid_header.mlp_id = 7; // Non-zero mlp_id to test indirection
+    asset.grid_header.latent_format = static_cast<uint8_t>(cyntc::LatentFormat::Int8Snorm);
+    asset.grid_header.grid0_channels = 8;
+    asset.grid_header.grid1_channels = 8;
+    asset.grid_header.grid0_scale_log2 = 2;
+    asset.grid_header.grid1_scale_log2 = 4;
+    asset.grid_header.pos_encoding_dims = 16;
+    asset.grid_header.num_mips = 2;
+
+    cyntc::CntcMipGridDesc m0{16, 16, 0, 16 * 16 * 8, 4, 4, 2048, 4 * 4 * 8};
+    cyntc::CntcMipGridDesc m1{8, 8, 2176, 8 * 8 * 8, 2, 2, 2688, 2 * 2 * 8};
+    asset.mip_grids = {m0, m1};
+    asset.latent_data.resize(2688 + 32, 0x2Au);
+
+    // Two MLPs in MLPT bank (mlp_id = 0 and mlp_id = 7)
+    cyntc::CntcMlpHeader mlp0{};
+    mlp0.mlp_id = 0;
+    mlp0.profile = static_cast<uint8_t>(cyntc::MlpProfile::Tiny32);
+    mlp0.weight_format = static_cast<uint8_t>(cyntc::WeightFormat::Int8PerRow);
+    mlp0.activation = static_cast<uint8_t>(cyntc::ActivationType::HardSwish);
+    mlp0.num_layers = 3;
+    mlp0.layer_dims[0] = 32;
+    mlp0.layer_dims[1] = 32;
+    mlp0.layer_dims[2] = 32;
+    mlp0.layer_dims[3] = 16;
+    const auto lay0 = cyntc::computeMlpPayloadLayout(mlp0);
+    mlp0.data_offset = 0;
+    mlp0.data_size = lay0.total_size;
+
+    cyntc::CntcMlpHeader mlp7 = mlp0;
+    mlp7.mlp_id = 7;
+    mlp7.data_offset = lay0.total_size;
+    mlp7.data_size = lay0.total_size;
+
+    asset.mlp_headers = {mlp0, mlp7};
+    asset.mlp_payload.resize(lay0.total_size * 2, 0x11u);
+
+    // Optional chunk test (simulating future BCH7 chunk)
+    asset.extra_chunks.push_back({cyntc::kChunkBch7, 0, {1, 2, 3, 4, 5, 6, 7, 8}});
+
+    std::vector<uint8_t> bytes;
+    const auto ser = cyntc::serializeAsset(asset, bytes);
+    REQUIRE(ser.ok);
+    CHECK((bytes.size() % 16) == 0);
+
+    cyntc::CntcAsset loaded{};
+    const auto des = cyntc::deserializeAsset(bytes.data(), bytes.size(), loaded);
+    REQUIRE(des.ok);
+    CHECK(loaded.header.width == 64);
+    CHECK(loaded.header.height == 64);
+    CHECK(loaded.header.num_channels == 8);
+    CHECK(loaded.textures.size() == 2);
+    CHECK(std::string(loaded.textures[0].name) == "albedo");
+    CHECK(loaded.grid_header.mlp_id == 7);
+    CHECK(loaded.findMlp(7) != nullptr);
+    CHECK(loaded.mip_grids.size() == 2);
+    CHECK(loaded.extra_chunks.size() == 1);
+    CHECK(loaded.extra_chunks[0].fourcc == cyntc::kChunkBch7);
+
+    // Corrupt a byte in header -> CRC32 must fail
+    bytes[20] ^= 0xFFu;
+    cyntc::CntcAsset bad{};
+    const auto bad_des = cyntc::deserializeAsset(bytes.data(), bytes.size(), bad);
+    CHECK_FALSE(bad_des.ok);
+}

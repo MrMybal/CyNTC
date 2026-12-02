@@ -1,0 +1,35 @@
+build/
+build-*/
+out/
+.vs/
+.vscode/
+.idea/
+*.cntc
+*.spv
+*.png
+*.exr
+CMakeUserPresets.json
+
+# Local tools, credentials and generated working files
+node_modules/
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.pfx
+*.p12
+*.log
+*.tmp
+*.bak
+__pycache__/
+.codex/
+.agents/
+.aws/
+.claude/
+.CyDocBuild/internal/
+.CyDocBuild/.npm-cache/
+
+# Documentation images belong to the published manual
+!Documentation/DocData/assets/**/*.png
+!.CyDocBuild/assets/**/*.png

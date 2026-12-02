@@ -1,0 +1,1173 @@
+{
+  "schemaVersion": 1,
+  "name": "CyNTC",
+  "version": "0.1.0",
+  "defaultLocale": "en",
+  "locales": [
+    {
+      "code": "en",
+      "label": "English"
+    },
+    {
+      "code": "fr",
+      "label": "Français"
+    }
+  ],
+  "aliases": {},
+  "pages": [
+    {
+      "id": "build",
+      "title": "Build CyNTC",
+      "description": "Build the CPU encoder or enable Vulkan and Slang.",
+      "section": "Guides",
+      "parent": "overview",
+      "order": 10,
+      "revision": "1",
+      "locale": "en",
+      "html": "<h2 id=\"requirements\">Requirements<a class=\"heading-anchor\" href=\"#/en/build/requirements\" aria-label=\"Link to Requirements\">#</a></h2><p>Use CMake 3.24+, Ninja, Git and a C++20 compiler. On Windows, run from an x64 Visual Studio developer shell. CMake downloads dependencies from their upstream repositories during the first configuration, so that step needs network access or a prepared dependency cache.</p>\n<div class=\"code-block\"><div class=\"code-toolbar\"><span>sh</span><button type=\"button\" data-copy-code>Copy</button></div><pre><code class=\"language-bash\"><span class=\"code-line\" id=\"L1\" data-line=\"1\"><span class=\"token function\">git</span> clone https://github.com/MrMybal/CyNTC.git</span><span class=\"code-line\" id=\"L2\" data-line=\"2\"><span class=\"token builtin class-name\">cd</span> CyNTC</span></code></pre></div><h2 id=\"cpu\">CPU-only build<a class=\"heading-anchor\" href=\"#/en/build/cpu\" aria-label=\"Link to CPU-only build\">#</a></h2><div class=\"code-block\"><div class=\"code-toolbar\"><span>sh</span><button type=\"button\" data-copy-code>Copy</button></div><pre><code class=\"language-bash\"><span class=\"code-line\" id=\"code-2-L1\" data-line=\"1\">cmake <span class=\"token parameter variable\">-S</span> <span class=\"token builtin class-name\">.</span> <span class=\"token parameter variable\">-B</span> build-cpu <span class=\"token parameter variable\">-G</span> Ninja <span class=\"token parameter variable\">-DCMAKE_BUILD_TYPE</span><span class=\"token operator\">=</span>Release <span class=\"token parameter variable\">-DCYNTC_ENABLE_VULKAN</span><span class=\"token operator\">=</span>OFF</span><span class=\"code-line\" id=\"code-2-L2\" data-line=\"2\">cmake <span class=\"token parameter variable\">--build</span> build-cpu <span class=\"token parameter variable\">--parallel</span></span><span class=\"code-line\" id=\"code-2-L3\" data-line=\"3\">ctest --test-dir build-cpu --output-on-failure</span></code></pre></div><p>This creates <code>cyntc-encode</code> and <code>cyntc-tests-cpu</code> in <code>build-cpu/</code> (<code>.exe</code> on Windows). Run <code>build-cpu/cyntc-encode --help</code> to display encoder options. No Vulkan loader, driver or Slang compiler is needed for this configuration.</p>\n<h2 id=\"gpu\">Vulkan build<a class=\"heading-anchor\" href=\"#/en/build/gpu\" aria-label=\"Link to Vulkan build\">#</a></h2><div class=\"code-block\"><div class=\"code-toolbar\"><span>sh</span><button type=\"button\" data-copy-code>Copy</button></div><pre><code class=\"language-bash\"><span class=\"code-line\" id=\"code-3-L1\" data-line=\"1\">cmake <span class=\"token parameter variable\">-S</span> <span class=\"token builtin class-name\">.</span> <span class=\"token parameter variable\">-B</span> build <span class=\"token parameter variable\">-G</span> Ninja <span class=\"token parameter variable\">-DCMAKE_BUILD_TYPE</span><span class=\"token operator\">=</span>Release <span class=\"token parameter variable\">-DCYNTC_ENABLE_VULKAN</span><span class=\"token operator\">=</span>ON</span><span class=\"code-line\" id=\"code-3-L2\" data-line=\"2\">cmake <span class=\"token parameter variable\">--build</span> build <span class=\"token parameter variable\">--parallel</span></span><span class=\"code-line\" id=\"code-3-L3\" data-line=\"3\">ctest --test-dir build --output-on-failure</span></code></pre></div><p>The GPU runtime requires a usable Vulkan 1.3 device and loader at execution time. CMake fetches Vulkan headers and volk. It finds <code>slangc</code> on the system or downloads the official Slang release selected by <code>CYNTC_SLANG_VERSION</code> (default <code>2026.23</code>). Shader compilation is part of the build. Optional cooperative operations require compatible extensions and enabled device features.</p>\n<h2 id=\"options\">CMake options<a class=\"heading-anchor\" href=\"#/en/build/options\" aria-label=\"Link to CMake options\">#</a></h2><table>\n<thead>\n<tr>\n<th>Option</th>\n<th>Default</th>\n<th>Effect</th>\n</tr>\n</thead>\n<tbody><tr>\n<td><code>CYNTC_ENABLE_VULKAN</code></td>\n<td><code>ON</code></td>\n<td>Build GPU encoding, runtime and shaders</td>\n</tr>\n<tr>\n<td><code>CYNTC_FETCH_SLANG</code></td>\n<td><code>ON</code></td>\n<td>Download Slang when not found</td>\n</tr>\n<tr>\n<td><code>CYNTC_SLANGC_PATH</code></td>\n<td>Empty</td>\n<td>Explicit path to <code>slangc</code></td>\n</tr>\n<tr>\n<td><code>CYNTC_SLANG_VERSION</code></td>\n<td><code>2026.23</code></td>\n<td>Slang release used for automatic download</td>\n</tr>\n<tr>\n<td><code>CYNTC_BUILD_CLI</code></td>\n<td><code>ON</code></td>\n<td>Build <code>cyntc-encode</code></td>\n</tr>\n<tr>\n<td><code>CYNTC_BUILD_TESTS</code></td>\n<td><code>ON</code></td>\n<td>Build CPU tests and optional Vulkan tests</td>\n</tr>\n<tr>\n<td><code>CYNTC_BUILD_BENCH</code></td>\n<td><code>ON</code></td>\n<td>Build <code>cyntc-bench</code> when Vulkan is enabled</td>\n</tr>\n</tbody></table>\n<p>Use separate output directories for CPU and Vulkan builds. Applications embedding CyNTC can disable its CLI, tests and benchmarks before adding its CMake subdirectory. Continue with <a href=\"#/en/integration/cmake\">library integration</a>.</p>\n",
+      "text": "Requirements # Use CMake 3.24+, Ninja, Git and a C++20 compiler. On Windows, run from an x64 Visual Studio developer shell. CMake downloads dependencies from their upstream repositories during the first configuration, so that step needs network access or a prepared dependency cache. sh Copy git clone https://github.com/MrMybal/CyNTC.git cd CyNTC CPU-only build # sh Copy cmake -S . -B build-cpu -G Ninja -DCMAKE_BUILD_TYPE = Release -DCYNTC_ENABLE_VULKAN = OFF cmake --build build-cpu --parallel ctest --test-dir build-cpu --output-on-failure This creates cyntc-encode and cyntc-tests-cpu in build-cpu/ ( .exe on Windows). Run build-cpu/cyntc-encode --help to display encoder options. No Vulkan loader, driver or Slang compiler is needed for this configuration. Vulkan build # sh Copy cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE = Release -DCYNTC_ENABLE_VULKAN = ON cmake --build build --parallel ctest --test-dir build --output-on-failure The GPU runtime requires a usable Vulkan 1.3 device and loader at execution time. CMake fetches Vulkan headers and volk. It finds slangc on the system or downloads the official Slang release selected by CYNTC_SLANG_VERSION (default 2026.23 ). Shader compilation is part of the build. Optional cooperative operations require compatible extensions and enabled device features. CMake options # Option Default Effect CYNTC_ENABLE_VULKAN ON Build GPU encoding, runtime and shaders CYNTC_FETCH_SLANG ON Download Slang when not found CYNTC_SLANGC_PATH Empty Explicit path to slangc CYNTC_SLANG_VERSION 2026.23 Slang release used for automatic download CYNTC_BUILD_CLI ON Build cyntc-encode CYNTC_BUILD_TESTS ON Build CPU tests and optional Vulkan tests CYNTC_BUILD_BENCH ON Build cyntc-bench when Vulkan is enabled Use separate output directories for CPU and Vulkan builds. Applications embedding CyNTC can disable its CLI, tests and benchmarks before adding its CMake subdirectory. Continue with library integration . git clone https://github.com/MrMybal/CyNTC.git cd CyNTC cmake -S . -B build-cpu -G Ninja -DCMAKE_BUILD_TYPE=Release -DCYNTC_ENABLE_VULKAN=OFF cmake --build build-cpu --parallel ctest --test-dir build-cpu --output-on-failure cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCYNTC_ENABLE_VULKAN=ON cmake --build build --parallel ctest --test-dir build --output-on-failure",
+      "headings": [
+        {
+          "id": "requirements",
+          "text": "Requirements",
+          "level": 2
+        },
+        {
+          "id": "cpu",
+          "text": "CPU-only build",
+          "level": 2
+        },
+        {
+          "id": "gpu",
+          "text": "Vulkan build",
+          "level": 2
+        },
+        {
+          "id": "options",
+          "text": "CMake options",
+          "level": 2
+        }
+      ],
+      "anchors": [
+        "L1",
+        "L2",
+        "code-2-L1",
+        "code-2-L2",
+        "code-2-L3",
+        "code-3-L1",
+        "code-3-L2",
+        "code-3-L3"
+      ],
+      "searchSections": [
+        {
+          "anchor": "requirements",
+          "start": 15,
+          "end": 347
+        },
+        {
+          "anchor": "cpu",
+          "start": 365,
+          "end": 763
+        },
+        {
+          "anchor": "gpu",
+          "start": 779,
+          "end": 1320
+        },
+        {
+          "anchor": "options",
+          "start": 1337,
+          "end": 1957
+        }
+      ],
+      "languages": [
+        "bash"
+      ],
+      "code": "git clone https://github.com/MrMybal/CyNTC.git\ncd CyNTC\ncmake -S . -B build-cpu -G Ninja -DCMAKE_BUILD_TYPE=Release -DCYNTC_ENABLE_VULKAN=OFF\ncmake --build build-cpu --parallel\nctest --test-dir build-cpu --output-on-failure\ncmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCYNTC_ENABLE_VULKAN=ON\ncmake --build build --parallel\nctest --test-dir build --output-on-failure",
+      "assets": [],
+      "links": [
+        "#/en/integration/cmake"
+      ],
+      "kind": "guide"
+    },
+    {
+      "id": "configuration",
+      "title": "Configure a material pack",
+      "description": "Choose per-texture channels, color spaces and encoding settings in JSON.",
+      "section": "Guides",
+      "parent": "encode",
+      "order": 30,
+      "revision": "1",
+      "locale": "en",
+      "html": "<h2 id=\"textures\">Texture configuration<a class=\"heading-anchor\" href=\"#/en/configuration/textures\" aria-label=\"Link to Texture configuration\">#</a></h2><p>Save the following as <code>material.json</code>. Input paths are resolved from the process working directory, so run from the folder containing the referenced images or use absolute paths.</p>\n<div class=\"code-block\"><div class=\"code-toolbar\"><span>json</span><button type=\"button\" data-copy-code>Copy</button></div><pre><code class=\"language-json\"><span class=\"code-line\" id=\"L1\" data-line=\"1\"><span class=\"token punctuation\">{</span></span><span class=\"code-line\" id=\"L2\" data-line=\"2\">  <span class=\"token property\">\"backend\"</span><span class=\"token operator\">:</span> <span class=\"token string\">\"auto\"</span><span class=\"token punctuation\">,</span></span><span class=\"code-line\" id=\"L3\" data-line=\"3\">  <span class=\"token property\">\"preset\"</span><span class=\"token operator\">:</span> <span class=\"token string\">\"balanced\"</span><span class=\"token punctuation\">,</span></span><span class=\"code-line\" id=\"L4\" data-line=\"4\">  <span class=\"token property\">\"profile\"</span><span class=\"token operator\">:</span> <span class=\"token string\">\"standard64\"</span><span class=\"token punctuation\">,</span></span><span class=\"code-line\" id=\"L5\" data-line=\"5\">  <span class=\"token property\">\"max_mips\"</span><span class=\"token operator\">:</span> <span class=\"token number\">0</span><span class=\"token punctuation\">,</span></span><span class=\"code-line\" id=\"L6\" data-line=\"6\">  <span class=\"token property\">\"generate_bc7_hints\"</span><span class=\"token operator\">:</span> <span class=\"token boolean\">true</span><span class=\"token punctuation\">,</span></span><span class=\"code-line\" id=\"L7\" data-line=\"7\">  <span class=\"token property\">\"textures\"</span><span class=\"token operator\">:</span> <span class=\"token punctuation\">[</span></span><span class=\"code-line\" id=\"L8\" data-line=\"8\">    <span class=\"token punctuation\">{</span> <span class=\"token property\">\"name\"</span><span class=\"token operator\">:</span> <span class=\"token string\">\"albedo\"</span><span class=\"token punctuation\">,</span> <span class=\"token property\">\"path\"</span><span class=\"token operator\">:</span> <span class=\"token string\">\"albedo.png\"</span><span class=\"token punctuation\">,</span> <span class=\"token property\">\"channels\"</span><span class=\"token operator\">:</span> <span class=\"token number\">4</span><span class=\"token punctuation\">,</span> <span class=\"token property\">\"color_space\"</span><span class=\"token operator\">:</span> <span class=\"token string\">\"sRGB\"</span><span class=\"token punctuation\">,</span> <span class=\"token property\">\"desktop_format\"</span><span class=\"token operator\">:</span> <span class=\"token string\">\"BC7\"</span><span class=\"token punctuation\">,</span> <span class=\"token property\">\"arm_format\"</span><span class=\"token operator\">:</span> <span class=\"token string\">\"ASTC_4x4\"</span><span class=\"token punctuation\">,</span> <span class=\"token property\">\"loss_weight\"</span><span class=\"token operator\">:</span> <span class=\"token number\">1.0</span> <span class=\"token punctuation\">}</span><span class=\"token punctuation\">,</span></span><span class=\"code-line\" id=\"L9\" data-line=\"9\">    <span class=\"token punctuation\">{</span> <span class=\"token property\">\"name\"</span><span class=\"token operator\">:</span> <span class=\"token string\">\"normal\"</span><span class=\"token punctuation\">,</span> <span class=\"token property\">\"path\"</span><span class=\"token operator\">:</span> <span class=\"token string\">\"normal.png\"</span><span class=\"token punctuation\">,</span> <span class=\"token property\">\"channels\"</span><span class=\"token operator\">:</span> <span class=\"token number\">2</span><span class=\"token punctuation\">,</span> <span class=\"token property\">\"color_space\"</span><span class=\"token operator\">:</span> <span class=\"token string\">\"NormalXY\"</span><span class=\"token punctuation\">,</span> <span class=\"token property\">\"desktop_format\"</span><span class=\"token operator\">:</span> <span class=\"token string\">\"BC5\"</span><span class=\"token punctuation\">,</span> <span class=\"token property\">\"arm_format\"</span><span class=\"token operator\">:</span> <span class=\"token string\">\"ASTC_4x4\"</span><span class=\"token punctuation\">,</span> <span class=\"token property\">\"loss_weight\"</span><span class=\"token operator\">:</span> <span class=\"token number\">1.0</span> <span class=\"token punctuation\">}</span></span><span class=\"code-line\" id=\"L10\" data-line=\"10\">  <span class=\"token punctuation\">]</span></span><span class=\"code-line\" id=\"L11\" data-line=\"11\"><span class=\"token punctuation\">}</span></span></code></pre></div><div class=\"code-block\"><div class=\"code-toolbar\"><span>sh</span><button type=\"button\" data-copy-code>Copy</button></div><pre><code class=\"language-bash\"><span class=\"code-line\" id=\"code-2-L1\" data-line=\"1\">build/cyntc-encode <span class=\"token parameter variable\">--config</span> material.json <span class=\"token parameter variable\">--output</span> material.cntc</span></code></pre></div><p>Each source contributes 1–4 channels. Packed inputs must have compatible dimensions and a combined total of 1–16 channels. The CLI processes arguments in order; a later <code>--config</code> can replace previously specified settings or textures. Put <code>--config</code> first, then apply command-line overrides.</p>\n<h2 id=\"formats\">Color and target formats<a class=\"heading-anchor\" href=\"#/en/configuration/formats\" aria-label=\"Link to Color and target formats\">#</a></h2><p>Use <code>sRGB</code> for color, <code>Linear</code> for linear data, <code>NormalXY</code> for two-channel normals and <code>HDR_Log</code> for the HDR transform. Desktop format names include <code>BC1</code>, <code>BC3</code>, <code>BC4</code>, <code>BC5</code>, <code>BC6H</code>, <code>BC7</code> and <code>None</code>. ARM targets include <code>ASTC_4x4</code>, <code>ASTC_6x6</code> and <code>None</code>.</p>\n<p>These settings describe the packed textures and intended reconstruction formats. They do not prove that the current GPU can sample every format. Query hardware support before creating or sampling a compressed image.</p>\n<h2 id=\"training\">Network and training settings<a class=\"heading-anchor\" href=\"#/en/configuration/training\" aria-label=\"Link to Network and training settings\">#</a></h2><table>\n<thead>\n<tr>\n<th>JSON fields</th>\n<th>Meaning</th>\n</tr>\n</thead>\n<tbody><tr>\n<td><code>latent_format</code>, <code>weight_format</code></td>\n<td><code>int8</code> or <code>fp16</code> storage</td>\n</tr>\n<tr>\n<td><code>grid0_channels</code>, <code>grid1_channels</code></td>\n<td>Latent feature counts; use multiples of four within the supported 4–16 range</td>\n</tr>\n<tr>\n<td><code>grid0_scale_log2</code>, <code>grid1_scale_log2</code></td>\n<td>Latent grid downscale powers; defaults 2 and 4</td>\n</tr>\n<tr>\n<td><code>pos_encoding_dims</code></td>\n<td>Positional features, 8 or 16</td>\n</tr>\n<tr>\n<td><code>num_steps</code>, <code>batch_size</code></td>\n<td>Explicit budgets; zero selects preset defaults</td>\n</tr>\n<tr>\n<td><code>lr_latent</code>, <code>lr_mlp</code></td>\n<td>Latent and MLP learning rates</td>\n</tr>\n<tr>\n<td><code>seed</code></td>\n<td>Training seed; default 1337</td>\n</tr>\n<tr>\n<td><code>mlp_id</code></td>\n<td>MLP reference stored in the container</td>\n</tr>\n</tbody></table>\n<p>The C++ <code>EncodeConfig</code> additionally exposes <code>cpu_threads</code>, <code>verbose</code>, <code>generate_mipmaps</code>, <code>activation</code> and <code>qat_start_fraction</code>; the current JSON loader does not import these fields. Consult <code>include/cyntc/encode/config.hpp</code> for the complete public structure. Use the <a href=\"#/en/container/cluster\">cluster C++ API</a> for jointly trained shared MLPs.</p>\n",
+      "text": "Texture configuration # Save the following as material.json . Input paths are resolved from the process working directory, so run from the folder containing the referenced images or use absolute paths. json Copy { \"backend\" : \"auto\" , \"preset\" : \"balanced\" , \"profile\" : \"standard64\" , \"max_mips\" : 0 , \"generate_bc7_hints\" : true , \"textures\" : [ { \"name\" : \"albedo\" , \"path\" : \"albedo.png\" , \"channels\" : 4 , \"color_space\" : \"sRGB\" , \"desktop_format\" : \"BC7\" , \"arm_format\" : \"ASTC_4x4\" , \"loss_weight\" : 1.0 } , { \"name\" : \"normal\" , \"path\" : \"normal.png\" , \"channels\" : 2 , \"color_space\" : \"NormalXY\" , \"desktop_format\" : \"BC5\" , \"arm_format\" : \"ASTC_4x4\" , \"loss_weight\" : 1.0 } ] } sh Copy build/cyntc-encode --config material.json --output material.cntc Each source contributes 1–4 channels. Packed inputs must have compatible dimensions and a combined total of 1–16 channels. The CLI processes arguments in order; a later --config can replace previously specified settings or textures. Put --config first, then apply command-line overrides. Color and target formats # Use sRGB for color, Linear for linear data, NormalXY for two-channel normals and HDR_Log for the HDR transform. Desktop format names include BC1 , BC3 , BC4 , BC5 , BC6H , BC7 and None . ARM targets include ASTC_4x4 , ASTC_6x6 and None . These settings describe the packed textures and intended reconstruction formats. They do not prove that the current GPU can sample every format. Query hardware support before creating or sampling a compressed image. Network and training settings # JSON fields Meaning latent_format , weight_format int8 or fp16 storage grid0_channels , grid1_channels Latent feature counts; use multiples of four within the supported 4–16 range grid0_scale_log2 , grid1_scale_log2 Latent grid downscale powers; defaults 2 and 4 pos_encoding_dims Positional features, 8 or 16 num_steps , batch_size Explicit budgets; zero selects preset defaults lr_latent , lr_mlp Latent and MLP learning rates seed Training seed; default 1337 mlp_id MLP reference stored in the container The C++ EncodeConfig additionally exposes cpu_threads , verbose , generate_mipmaps , activation and qat_start_fraction ; the current JSON loader does not import these fields. Consult include/cyntc/encode/config.hpp for the complete public structure. Use the cluster C++ API for jointly trained shared MLPs. { \"backend\": \"auto\", \"preset\": \"balanced\", \"profile\": \"standard64\", \"max_mips\": 0, \"generate_bc7_hints\": true, \"textures\": [ { \"name\": \"albedo\", \"path\": \"albedo.png\", \"channels\": 4, \"color_space\": \"sRGB\", \"desktop_format\": \"BC7\", \"arm_format\": \"ASTC_4x4\", \"loss_weight\": 1.0 }, { \"name\": \"normal\", \"path\": \"normal.png\", \"channels\": 2, \"color_space\": \"NormalXY\", \"desktop_format\": \"BC5\", \"arm_format\": \"ASTC_4x4\", \"loss_weight\": 1.0 } ] } build/cyntc-encode --config material.json --output material.cntc",
+      "headings": [
+        {
+          "id": "textures",
+          "text": "Texture configuration",
+          "level": 2
+        },
+        {
+          "id": "formats",
+          "text": "Color and target formats",
+          "level": 2
+        },
+        {
+          "id": "training",
+          "text": "Network and training settings",
+          "level": 2
+        }
+      ],
+      "anchors": [
+        "L1",
+        "L2",
+        "L3",
+        "L4",
+        "L5",
+        "L6",
+        "L7",
+        "L8",
+        "L9",
+        "L10",
+        "L11",
+        "code-2-L1"
+      ],
+      "searchSections": [
+        {
+          "anchor": "textures",
+          "start": 24,
+          "end": 1048
+        },
+        {
+          "anchor": "formats",
+          "start": 1076,
+          "end": 1529
+        },
+        {
+          "anchor": "training",
+          "start": 1562,
+          "end": 2375
+        }
+      ],
+      "languages": [
+        "json",
+        "bash"
+      ],
+      "code": "{\n  \"backend\": \"auto\",\n  \"preset\": \"balanced\",\n  \"profile\": \"standard64\",\n  \"max_mips\": 0,\n  \"generate_bc7_hints\": true,\n  \"textures\": [\n    { \"name\": \"albedo\", \"path\": \"albedo.png\", \"channels\": 4, \"color_space\": \"sRGB\", \"desktop_format\": \"BC7\", \"arm_format\": \"ASTC_4x4\", \"loss_weight\": 1.0 },\n    { \"name\": \"normal\", \"path\": \"normal.png\", \"channels\": 2, \"color_space\": \"NormalXY\", \"desktop_format\": \"BC5\", \"arm_format\": \"ASTC_4x4\", \"loss_weight\": 1.0 }\n  ]\n}\nbuild/cyntc-encode --config material.json --output material.cntc",
+      "assets": [],
+      "links": [
+        "#/en/container/cluster"
+      ],
+      "kind": "guide"
+    },
+    {
+      "id": "container",
+      "title": "Containers and CPU decoding",
+      "description": "Load neural assets, decode pixels and work with shared MLP references.",
+      "section": "API",
+      "kind": "api",
+      "parent": "integration",
+      "order": 50,
+      "revision": "1",
+      "locale": "en",
+      "html": "<h2 id=\"load\">Load and validate an asset<a class=\"heading-anchor\" href=\"#/en/container/load\" aria-label=\"Link to Load and validate an asset\">#</a></h2><p>Use <code>&lt;cyntc/core/container.hpp&gt;</code> for disk and memory I/O. <code>IoResult</code> contains <code>ok</code> and an explanatory <code>error</code>, and converts explicitly to <code>bool</code>.</p>\n<div class=\"code-block\"><div class=\"code-toolbar\"><span>cpp</span><button type=\"button\" data-copy-code>Copy</button></div><pre><code class=\"language-cpp\"><span class=\"code-line\" id=\"L1\" data-line=\"1\"><span class=\"token macro property\"><span class=\"token directive-hash\">#</span><span class=\"token directive keyword\">include</span> <span class=\"token string\">&lt;cyntc/core/container.hpp></span></span></span><span class=\"code-line\" id=\"L2\" data-line=\"2\"><span class=\"token macro property\"><span class=\"token directive-hash\">#</span><span class=\"token directive keyword\">include</span> <span class=\"token string\">&lt;cyntc/core/decoder_cpu.hpp></span></span></span><span class=\"code-line\" id=\"L3\" data-line=\"3\"><span class=\"token macro property\"><span class=\"token directive-hash\">#</span><span class=\"token directive keyword\">include</span> <span class=\"token string\">&lt;stdexcept></span></span></span><span class=\"code-line\" id=\"L4\" data-line=\"4\"> </span><span class=\"code-line\" id=\"L5\" data-line=\"5\">cyntc<span class=\"token double-colon punctuation\">::</span>CntcAsset asset<span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"L6\" data-line=\"6\"><span class=\"token keyword\">const</span> <span class=\"token keyword\">auto</span> loaded <span class=\"token operator\">=</span> cyntc<span class=\"token double-colon punctuation\">::</span><span class=\"token function\">loadAssetFromFile</span><span class=\"token punctuation\">(</span><span class=\"token string\">\"material.cntc\"</span><span class=\"token punctuation\">,</span> asset<span class=\"token punctuation\">)</span><span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"L7\" data-line=\"7\"><span class=\"token keyword\">if</span> <span class=\"token punctuation\">(</span><span class=\"token operator\">!</span>loaded<span class=\"token punctuation\">)</span> <span class=\"token keyword\">throw</span> std<span class=\"token double-colon punctuation\">::</span><span class=\"token function\">runtime_error</span><span class=\"token punctuation\">(</span>loaded<span class=\"token punctuation\">.</span>error<span class=\"token punctuation\">)</span><span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"L8\" data-line=\"8\"><span class=\"token keyword\">const</span> <span class=\"token keyword\">auto</span> pixels <span class=\"token operator\">=</span> cyntc<span class=\"token double-colon punctuation\">::</span><span class=\"token function\">decodeMipCpu</span><span class=\"token punctuation\">(</span></span><span class=\"code-line\" id=\"L9\" data-line=\"9\">    asset<span class=\"token punctuation\">,</span> <span class=\"token number\">0</span><span class=\"token punctuation\">,</span> cyntc<span class=\"token double-colon punctuation\">::</span>CpuDecodePrecision<span class=\"token double-colon punctuation\">::</span>Float32<span class=\"token punctuation\">,</span> <span class=\"token boolean\">true</span><span class=\"token punctuation\">)</span><span class=\"token punctuation\">;</span></span></code></pre></div><p><code>serializeAsset(asset, bytes)</code> and <code>deserializeAsset(data, size, asset)</code> handle memory buffers. <code>validateAsset(asset)</code> checks an in-memory asset. The container loader checks its format and CRC32 integrity; CRC32 is an integrity checksum, not authentication for untrusted data.</p>\n<h2 id=\"decode\">Decode pixels and mip levels<a class=\"heading-anchor\" href=\"#/en/container/decode\" aria-label=\"Link to Decode pixels and mip levels\">#</a></h2><p><code>decodeMipCpu</code> returns interleaved floats with <code>asset.header.num_channels</code> values per pixel. Use each texture&#39;s <code>first_channel</code> and <code>channel_count</code> to extract its range. Choose a valid mip index below <code>asset.header.num_mips</code>.</p>\n<p><code>decodePixelCpu(asset, mip, u, v, out, precision, apply_denorm)</code> evaluates one pixel. Allocate at least <code>num_channels</code> floats for <code>out</code>; use pixel-center normalized UV coordinates. <code>apply_denorm</code> restores the stored per-texture scale/bias.</p>\n<p><code>CpuDecodePrecision::Float32</code> is the dequantized reference; <code>Float16</code> models half-precision computation; <code>Int8Dp4a</code> models quantized dot products. They serve different precision comparisons and need not produce identical floats.</p>\n<h2 id=\"layout\">Container contents<a class=\"heading-anchor\" href=\"#/en/container/layout\" aria-label=\"Link to Container contents\">#</a></h2><p><code>CntcAsset</code> contains the file header, packed texture descriptors, mip/grid metadata, MLP headers and payload, latent data and optional chunks. <code>findMlp(mlp_id)</code> looks up the model referenced by an asset. <code>effectiveBpp()</code>, <code>equivalentDesktopBpp()</code> and <code>equivalentArmBpp()</code> expose size comparisons.</p>\n<p>Use the serializer instead of writing raw C++ object memory. Preserve optional chunks and the MLP/channel metadata when transforming assets. <code>BCH7</code> is an optional BC7 reconstruction hint chunk; it is not required for basic neural decoding.</p>\n<h2 id=\"cluster\">Shared MLP clusters<a class=\"heading-anchor\" href=\"#/en/container/cluster\" aria-label=\"Link to Shared MLP clusters\">#</a></h2><p><code>encodeTextureCluster</code> accepts a vector of materials, each containing its input <code>FloatImage</code> vector. It jointly trains one MLP identified by <code>config.mlp_id</code>, with private latent grids per material, and returns separate <code>CntcAsset</code> values.</p>\n<p>Check <code>ClusterEncodeReport::ok</code>, <code>error</code> and the per-asset reports. The shared model relationship must be preserved during integration; joint training alone does not establish that a host has deduplicated model memory or storage. The CLI currently exposes individual texture-pack encoding; use the C++ API for cluster training.</p>\n",
+      "text": "Load and validate an asset # Use <cyntc/core/container.hpp> for disk and memory I/O. IoResult contains ok and an explanatory error , and converts explicitly to bool . cpp Copy # include <cyntc/core/container.hpp> # include <cyntc/core/decoder_cpu.hpp> # include <stdexcept> cyntc :: CntcAsset asset ; const auto loaded = cyntc :: loadAssetFromFile ( \"material.cntc\" , asset ) ; if ( ! loaded ) throw std :: runtime_error ( loaded . error ) ; const auto pixels = cyntc :: decodeMipCpu ( asset , 0 , cyntc :: CpuDecodePrecision :: Float32 , true ) ; serializeAsset(asset, bytes) and deserializeAsset(data, size, asset) handle memory buffers. validateAsset(asset) checks an in-memory asset. The container loader checks its format and CRC32 integrity; CRC32 is an integrity checksum, not authentication for untrusted data. Decode pixels and mip levels # decodeMipCpu returns interleaved floats with asset.header.num_channels values per pixel. Use each texture's first_channel and channel_count to extract its range. Choose a valid mip index below asset.header.num_mips . decodePixelCpu(asset, mip, u, v, out, precision, apply_denorm) evaluates one pixel. Allocate at least num_channels floats for out ; use pixel-center normalized UV coordinates. apply_denorm restores the stored per-texture scale/bias. CpuDecodePrecision::Float32 is the dequantized reference; Float16 models half-precision computation; Int8Dp4a models quantized dot products. They serve different precision comparisons and need not produce identical floats. Container contents # CntcAsset contains the file header, packed texture descriptors, mip/grid metadata, MLP headers and payload, latent data and optional chunks. findMlp(mlp_id) looks up the model referenced by an asset. effectiveBpp() , equivalentDesktopBpp() and equivalentArmBpp() expose size comparisons. Use the serializer instead of writing raw C++ object memory. Preserve optional chunks and the MLP/channel metadata when transforming assets. BCH7 is an optional BC7 reconstruction hint chunk; it is not required for basic neural decoding. Shared MLP clusters # encodeTextureCluster accepts a vector of materials, each containing its input FloatImage vector. It jointly trains one MLP identified by config.mlp_id , with private latent grids per material, and returns separate CntcAsset values. Check ClusterEncodeReport::ok , error and the per-asset reports. The shared model relationship must be preserved during integration; joint training alone does not establish that a host has deduplicated model memory or storage. The CLI currently exposes individual texture-pack encoding; use the C++ API for cluster training. #include <cyntc/core/container.hpp> #include <cyntc/core/decoder_cpu.hpp> #include <stdexcept> cyntc::CntcAsset asset; const auto loaded = cyntc::loadAssetFromFile(\"material.cntc\", asset); if (!loaded) throw std::runtime_error(loaded.error); const auto pixels = cyntc::decodeMipCpu( asset, 0, cyntc::CpuDecodePrecision::Float32, true);",
+      "headings": [
+        {
+          "id": "load",
+          "text": "Load and validate an asset",
+          "level": 2
+        },
+        {
+          "id": "decode",
+          "text": "Decode pixels and mip levels",
+          "level": 2
+        },
+        {
+          "id": "layout",
+          "text": "Container contents",
+          "level": 2
+        },
+        {
+          "id": "cluster",
+          "text": "Shared MLP clusters",
+          "level": 2
+        }
+      ],
+      "anchors": [
+        "L1",
+        "L2",
+        "L3",
+        "L4",
+        "L5",
+        "L6",
+        "L7",
+        "L8",
+        "L9"
+      ],
+      "searchSections": [
+        {
+          "anchor": "load",
+          "start": 29,
+          "end": 818
+        },
+        {
+          "anchor": "decode",
+          "start": 850,
+          "end": 1522
+        },
+        {
+          "anchor": "layout",
+          "start": 1544,
+          "end": 2069
+        },
+        {
+          "anchor": "cluster",
+          "start": 2092,
+          "end": 2648
+        }
+      ],
+      "languages": [
+        "cpp"
+      ],
+      "code": "#include <cyntc/core/container.hpp>\n#include <cyntc/core/decoder_cpu.hpp>\n#include <stdexcept>\n\ncyntc::CntcAsset asset;\nconst auto loaded = cyntc::loadAssetFromFile(\"material.cntc\", asset);\nif (!loaded) throw std::runtime_error(loaded.error);\nconst auto pixels = cyntc::decodeMipCpu(\n    asset, 0, cyntc::CpuDecodePrecision::Float32, true);",
+      "assets": [],
+      "links": []
+    },
+    {
+      "id": "encode",
+      "title": "Encode textures",
+      "description": "Produce a .cntc asset, a quality report and a decoded preview.",
+      "section": "Guides",
+      "parent": "overview",
+      "order": 20,
+      "revision": "1",
+      "locale": "en",
+      "html": "<h2 id=\"first-asset\">Your first asset<a class=\"heading-anchor\" href=\"#/en/encode/first-asset\" aria-label=\"Link to Your first asset\">#</a></h2><p>Build the <a href=\"#/en/build/cpu\">CPU encoder</a>, then supply a PNG, TGA, HDR or EXR image. From the repository root:</p>\n<div class=\"code-block\"><div class=\"code-toolbar\"><span>sh</span><button type=\"button\" data-copy-code>Copy</button></div><pre><code class=\"language-bash\"><span class=\"code-line\" id=\"L1\" data-line=\"1\">build-cpu/cyntc-encode <span class=\"token parameter variable\">--input</span> albedo.png <span class=\"token parameter variable\">--channels</span> <span class=\"token number\">4</span> <span class=\"token parameter variable\">--output</span> albedo.cntc <span class=\"token parameter variable\">--backend</span> cpu <span class=\"token parameter variable\">--preset</span> fast --report-json report.json --decode-preview preview.png</span></code></pre></div><p>On Windows, the executable is <code>build-cpu/cyntc-encode.exe</code>. Replace <code>albedo.png</code> with your own input path. Create output directories beforehand. Successful encoding writes the <code>.cntc</code> asset, prints its summary, and optionally writes the JSON metrics and a PNG preview of the first packed texture at mip 0.</p>\n<p>Check the process exit code and compare the preview with the source. Training is lossy; quality depends on the image, latent resolution, network profile, quantization and training budget.</p>\n<h2 id=\"quality\">Backend and quality<a class=\"heading-anchor\" href=\"#/en/encode/quality\" aria-label=\"Link to Backend and quality\">#</a></h2><p><code>--backend auto</code> prefers a usable GPU and falls back to CPU. <code>gpu</code> requests the Vulkan encoder; <code>cpu</code> explicitly selects the C++ encoder. A CPU-only build cannot provide GPU encoding.</p>\n<p><code>--preset fast</code>, <code>balanced</code> and <code>high</code> choose default budgets of 400, 1200 and 2500 training steps. Use <code>--steps N</code> and <code>--batch N</code> to override the step count and mini-batch size. The profile defaults to <code>tiny32</code>; configurations with more than four total channels automatically select <code>standard64</code> when the default tiny profile is used.</p>\n<h2 id=\"packing\">Pack textures and mipmaps<a class=\"heading-anchor\" href=\"#/en/encode/packing\" aria-label=\"Link to Pack textures and mipmaps\">#</a></h2><p>Repeat <code>--input</code>; place <code>--channels</code> immediately after its corresponding input. The combined channel count must stay within 16.</p>\n<div class=\"code-block\"><div class=\"code-toolbar\"><span>sh</span><button type=\"button\" data-copy-code>Copy</button></div><pre><code class=\"language-bash\"><span class=\"code-line\" id=\"code-2-L1\" data-line=\"1\">build/cyntc-encode <span class=\"token parameter variable\">--input</span> albedo.png <span class=\"token parameter variable\">--channels</span> <span class=\"token number\">4</span> <span class=\"token parameter variable\">--input</span> normal.png <span class=\"token parameter variable\">--channels</span> <span class=\"token number\">2</span> <span class=\"token parameter variable\">--output</span> material.cntc <span class=\"token parameter variable\">--backend</span> auto <span class=\"token parameter variable\">--mips</span> <span class=\"token number\">0</span> --bc7-hints</span></code></pre></div><p>Use <a href=\"#/en/configuration/textures\">JSON configuration</a> to set per-texture color spaces, target formats and loss weights. <code>--mips 1</code> keeps the base level (default); <code>--mips 0</code> generates the full supported chain down to 4×4. A positive value limits the number of levels.</p>\n<h2 id=\"reports\">Storage and reports<a class=\"heading-anchor\" href=\"#/en/encode/reports\" aria-label=\"Link to Storage and reports\">#</a></h2><p><code>--latent-format int8|fp16</code> and <code>--weight-format int8|fp16</code> choose latent and weight storage. INT8 is the default. <code>--bc7-hints</code> adds optional <code>BCH7</code> mode/partition hints, trading file size for BC7 reconstruction work.</p>\n<p>The report includes the backend, dimensions, channel/mip counts, training time, container size, effective bits per pixel and quality metrics for FP32 and DP4a CPU decoding. Compression ratios use the configured equivalent target formats. Review those settings before comparing ratios between different material packs.</p>\n<p>Run <code>cyntc-encode --help</code> for all CLI switches. For failures, follow <a href=\"#/en/troubleshooting/encoding\">troubleshooting</a>.</p>\n",
+      "text": "Your first asset # Build the CPU encoder , then supply a PNG, TGA, HDR or EXR image. From the repository root: sh Copy build-cpu/cyntc-encode --input albedo.png --channels 4 --output albedo.cntc --backend cpu --preset fast --report-json report.json --decode-preview preview.png On Windows, the executable is build-cpu/cyntc-encode.exe . Replace albedo.png with your own input path. Create output directories beforehand. Successful encoding writes the .cntc asset, prints its summary, and optionally writes the JSON metrics and a PNG preview of the first packed texture at mip 0. Check the process exit code and compare the preview with the source. Training is lossy; quality depends on the image, latent resolution, network profile, quantization and training budget. Backend and quality # --backend auto prefers a usable GPU and falls back to CPU. gpu requests the Vulkan encoder; cpu explicitly selects the C++ encoder. A CPU-only build cannot provide GPU encoding. --preset fast , balanced and high choose default budgets of 400, 1200 and 2500 training steps. Use --steps N and --batch N to override the step count and mini-batch size. The profile defaults to tiny32 ; configurations with more than four total channels automatically select standard64 when the default tiny profile is used. Pack textures and mipmaps # Repeat --input ; place --channels immediately after its corresponding input. The combined channel count must stay within 16. sh Copy build/cyntc-encode --input albedo.png --channels 4 --input normal.png --channels 2 --output material.cntc --backend auto --mips 0 --bc7-hints Use JSON configuration to set per-texture color spaces, target formats and loss weights. --mips 1 keeps the base level (default); --mips 0 generates the full supported chain down to 4×4. A positive value limits the number of levels. Storage and reports # --latent-format int8|fp16 and --weight-format int8|fp16 choose latent and weight storage. INT8 is the default. --bc7-hints adds optional BCH7 mode/partition hints, trading file size for BC7 reconstruction work. The report includes the backend, dimensions, channel/mip counts, training time, container size, effective bits per pixel and quality metrics for FP32 and DP4a CPU decoding. Compression ratios use the configured equivalent target formats. Review those settings before comparing ratios between different material packs. Run cyntc-encode --help for all CLI switches. For failures, follow troubleshooting . build-cpu/cyntc-encode --input albedo.png --channels 4 --output albedo.cntc --backend cpu --preset fast --report-json report.json --decode-preview preview.png build/cyntc-encode --input albedo.png --channels 4 --input normal.png --channels 2 --output material.cntc --backend auto --mips 0 --bc7-hints",
+      "headings": [
+        {
+          "id": "first-asset",
+          "text": "Your first asset",
+          "level": 2
+        },
+        {
+          "id": "quality",
+          "text": "Backend and quality",
+          "level": 2
+        },
+        {
+          "id": "packing",
+          "text": "Pack textures and mipmaps",
+          "level": 2
+        },
+        {
+          "id": "reports",
+          "text": "Storage and reports",
+          "level": 2
+        }
+      ],
+      "anchors": [
+        "L1",
+        "code-2-L1"
+      ],
+      "searchSections": [
+        {
+          "anchor": "first-asset",
+          "start": 19,
+          "end": 766
+        },
+        {
+          "anchor": "quality",
+          "start": 789,
+          "end": 1291
+        },
+        {
+          "anchor": "packing",
+          "start": 1320,
+          "end": 1827
+        },
+        {
+          "anchor": "reports",
+          "start": 1850,
+          "end": 2463
+        }
+      ],
+      "languages": [
+        "bash"
+      ],
+      "code": "build-cpu/cyntc-encode --input albedo.png --channels 4 --output albedo.cntc --backend cpu --preset fast --report-json report.json --decode-preview preview.png\nbuild/cyntc-encode --input albedo.png --channels 4 --input normal.png --channels 2 --output material.cntc --backend auto --mips 0 --bc7-hints",
+      "assets": [],
+      "links": [
+        "#/en/build/cpu",
+        "#/en/configuration/textures",
+        "#/en/troubleshooting/encoding"
+      ],
+      "kind": "guide"
+    },
+    {
+      "id": "integration",
+      "title": "Integrate the C++ library",
+      "description": "Link the public CMake targets and encode textures from memory.",
+      "section": "API",
+      "kind": "api",
+      "order": 40,
+      "revision": "1",
+      "locale": "en",
+      "html": "<h2 id=\"cmake\">CMake integration<a class=\"heading-anchor\" href=\"#/en/integration/cmake\" aria-label=\"Link to CMake integration\">#</a></h2><p>Add the CyNTC source tree to your project, then link the target matching your task:</p>\n<div class=\"code-block\"><div class=\"code-toolbar\"><span>cmake</span><button type=\"button\" data-copy-code>Copy</button></div><pre><code class=\"language-cmake\"><span class=\"code-line\" id=\"L1\" data-line=\"1\"><span class=\"token keyword\">set</span><span class=\"token punctuation\">(</span>CYNTC_ENABLE_VULKAN <span class=\"token boolean\">OFF</span> <span class=\"token variable\">CACHE</span> BOOL <span class=\"token string\">\"\"</span> FORCE<span class=\"token punctuation\">)</span></span><span class=\"code-line\" id=\"L2\" data-line=\"2\"><span class=\"token keyword\">set</span><span class=\"token punctuation\">(</span>CYNTC_BUILD_CLI <span class=\"token boolean\">OFF</span> <span class=\"token variable\">CACHE</span> BOOL <span class=\"token string\">\"\"</span> FORCE<span class=\"token punctuation\">)</span></span><span class=\"code-line\" id=\"L3\" data-line=\"3\"><span class=\"token keyword\">set</span><span class=\"token punctuation\">(</span>CYNTC_BUILD_TESTS <span class=\"token boolean\">OFF</span> <span class=\"token variable\">CACHE</span> BOOL <span class=\"token string\">\"\"</span> FORCE<span class=\"token punctuation\">)</span></span><span class=\"code-line\" id=\"L4\" data-line=\"4\"><span class=\"token keyword\">set</span><span class=\"token punctuation\">(</span>CYNTC_BUILD_BENCH <span class=\"token boolean\">OFF</span> <span class=\"token variable\">CACHE</span> BOOL <span class=\"token string\">\"\"</span> FORCE<span class=\"token punctuation\">)</span></span><span class=\"code-line\" id=\"L5\" data-line=\"5\"><span class=\"token keyword\">add_subdirectory</span><span class=\"token punctuation\">(</span>external/CyNTC<span class=\"token punctuation\">)</span></span><span class=\"code-line\" id=\"L6\" data-line=\"6\"><span class=\"token keyword\">target_link_libraries</span><span class=\"token punctuation\">(</span>my_app <span class=\"token namespace\">PRIVATE</span> <span class=\"token inserted class-name\">CyNTC::encode</span><span class=\"token punctuation\">)</span></span><span class=\"code-line\" id=\"L7\" data-line=\"7\"><span class=\"token keyword\">target_compile_features</span><span class=\"token punctuation\">(</span>my_app <span class=\"token namespace\">PRIVATE</span> <span class=\"token property\">cxx_std_20</span><span class=\"token punctuation\">)</span></span></code></pre></div><p><code>CyNTC::core</code> provides container handling and reference decoding. <code>CyNTC::encode</code> links the core and adds encoding/image I/O. With Vulkan enabled, <code>CyNTC::runtime</code> provides GPU reconstruction. These are build-tree aliases; the current project does not define an installed <code>find_package(CyNTC)</code> package.</p>\n<h2 id=\"encode-memory\">Encode an in-memory image<a class=\"heading-anchor\" href=\"#/en/integration/encode-memory\" aria-label=\"Link to Encode an in-memory image\">#</a></h2><p>Include <code>&lt;cyntc/encode/encoder.hpp&gt;</code>. <code>FloatImage</code> stores interleaved floats in <code>[y * width + x][channel]</code> order. Provide one <code>InputTextureSpec</code> for each corresponding image, with the desired channel count and color space.</p>\n<div class=\"code-block\"><div class=\"code-toolbar\"><span>cpp</span><button type=\"button\" data-copy-code>Copy</button></div><pre><code class=\"language-cpp\"><span class=\"code-line\" id=\"code-2-L1\" data-line=\"1\"><span class=\"token macro property\"><span class=\"token directive-hash\">#</span><span class=\"token directive keyword\">include</span> <span class=\"token string\">&lt;cyntc/encode/encoder.hpp></span></span></span><span class=\"code-line\" id=\"code-2-L2\" data-line=\"2\"><span class=\"token macro property\"><span class=\"token directive-hash\">#</span><span class=\"token directive keyword\">include</span> <span class=\"token string\">&lt;stdexcept></span></span></span><span class=\"code-line\" id=\"code-2-L3\" data-line=\"3\"> </span><span class=\"code-line\" id=\"code-2-L4\" data-line=\"4\">cyntc<span class=\"token double-colon punctuation\">::</span>FloatImage image<span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"code-2-L5\" data-line=\"5\">image<span class=\"token punctuation\">.</span>width <span class=\"token operator\">=</span> image<span class=\"token punctuation\">.</span>height <span class=\"token operator\">=</span> <span class=\"token number\">16</span><span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"code-2-L6\" data-line=\"6\">image<span class=\"token punctuation\">.</span>channels <span class=\"token operator\">=</span> <span class=\"token number\">4</span><span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"code-2-L7\" data-line=\"7\">image<span class=\"token punctuation\">.</span>pixels<span class=\"token punctuation\">.</span><span class=\"token function\">resize</span><span class=\"token punctuation\">(</span><span class=\"token number\">16</span> <span class=\"token operator\">*</span> <span class=\"token number\">16</span> <span class=\"token operator\">*</span> <span class=\"token number\">4</span><span class=\"token punctuation\">,</span> <span class=\"token number\">0.5f</span><span class=\"token punctuation\">)</span><span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"code-2-L8\" data-line=\"8\"> </span><span class=\"code-line\" id=\"code-2-L9\" data-line=\"9\">cyntc<span class=\"token double-colon punctuation\">::</span>EncodeConfig config<span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"code-2-L10\" data-line=\"10\">config<span class=\"token punctuation\">.</span>backend <span class=\"token operator\">=</span> cyntc<span class=\"token double-colon punctuation\">::</span>EncodeBackend<span class=\"token double-colon punctuation\">::</span>Cpu<span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"code-2-L11\" data-line=\"11\">config<span class=\"token punctuation\">.</span>preset <span class=\"token operator\">=</span> cyntc<span class=\"token double-colon punctuation\">::</span>QualityPreset<span class=\"token double-colon punctuation\">::</span>Fast<span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"code-2-L12\" data-line=\"12\">config<span class=\"token punctuation\">.</span>textures<span class=\"token punctuation\">.</span><span class=\"token function\">emplace_back</span><span class=\"token punctuation\">(</span><span class=\"token punctuation\">)</span><span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"code-2-L13\" data-line=\"13\">config<span class=\"token punctuation\">.</span>textures<span class=\"token punctuation\">[</span><span class=\"token number\">0</span><span class=\"token punctuation\">]</span><span class=\"token punctuation\">.</span>channel_count <span class=\"token operator\">=</span> <span class=\"token number\">4</span><span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"code-2-L14\" data-line=\"14\">config<span class=\"token punctuation\">.</span>textures<span class=\"token punctuation\">[</span><span class=\"token number\">0</span><span class=\"token punctuation\">]</span><span class=\"token punctuation\">.</span>color_space <span class=\"token operator\">=</span> cyntc<span class=\"token double-colon punctuation\">::</span>ColorSpace<span class=\"token double-colon punctuation\">::</span>Linear<span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"code-2-L15\" data-line=\"15\"> </span><span class=\"code-line\" id=\"code-2-L16\" data-line=\"16\">cyntc<span class=\"token double-colon punctuation\">::</span>CntcAsset asset<span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"code-2-L17\" data-line=\"17\"><span class=\"token keyword\">const</span> <span class=\"token keyword\">auto</span> report <span class=\"token operator\">=</span> cyntc<span class=\"token double-colon punctuation\">::</span><span class=\"token function\">encodeTextures</span><span class=\"token punctuation\">(</span>config<span class=\"token punctuation\">,</span> <span class=\"token punctuation\">{</span>image<span class=\"token punctuation\">}</span><span class=\"token punctuation\">,</span> asset<span class=\"token punctuation\">)</span><span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"code-2-L18\" data-line=\"18\"><span class=\"token keyword\">if</span> <span class=\"token punctuation\">(</span><span class=\"token operator\">!</span>report<span class=\"token punctuation\">.</span>ok<span class=\"token punctuation\">)</span> <span class=\"token keyword\">throw</span> std<span class=\"token double-colon punctuation\">::</span><span class=\"token function\">runtime_error</span><span class=\"token punctuation\">(</span>report<span class=\"token punctuation\">.</span>error<span class=\"token punctuation\">)</span><span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"code-2-L19\" data-line=\"19\"><span class=\"token keyword\">const</span> <span class=\"token keyword\">auto</span> saved <span class=\"token operator\">=</span> cyntc<span class=\"token double-colon punctuation\">::</span><span class=\"token function\">saveAssetToFile</span><span class=\"token punctuation\">(</span>asset<span class=\"token punctuation\">,</span> <span class=\"token string\">\"example.cntc\"</span><span class=\"token punctuation\">)</span><span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"code-2-L20\" data-line=\"20\"><span class=\"token keyword\">if</span> <span class=\"token punctuation\">(</span><span class=\"token operator\">!</span>saved<span class=\"token punctuation\">)</span> <span class=\"token keyword\">throw</span> std<span class=\"token double-colon punctuation\">::</span><span class=\"token function\">runtime_error</span><span class=\"token punctuation\">(</span>saved<span class=\"token punctuation\">.</span>error<span class=\"token punctuation\">)</span><span class=\"token punctuation\">;</span></span></code></pre></div><p>To load files instead, fill <code>config.textures[i].file_path</code> and call <code>encodeFromFiles(config, asset, outputPath)</code>. An empty output path keeps the encoded result in memory.</p>\n<h2 id=\"api\">Public encoder API<a class=\"heading-anchor\" href=\"#/en/integration/api\" aria-label=\"Link to Public encoder API\">#</a></h2><table>\n<thead>\n<tr>\n<th>Function / type</th>\n<th>Contract</th>\n</tr>\n</thead>\n<tbody><tr>\n<td><code>isGpuEncoderAvailable(std::string*)</code></td>\n<td>Reports whether a usable GPU training backend is available; optionally returns the device name</td>\n</tr>\n<tr>\n<td><code>encodeTextures(config, images, out_asset)</code></td>\n<td>Encodes in-memory inputs; inspect <code>EncodeReport::ok</code> and <code>error</code></td>\n</tr>\n<tr>\n<td><code>encodeFromFiles(config, out_asset, output_path)</code></td>\n<td>Loads configured images, encodes, and optionally writes the asset</td>\n</tr>\n<tr>\n<td><code>EncodeReport</code></td>\n<td>Backend, timing, size and quality metrics; exposes <code>toJsonString()</code> and <code>toHumanSummary()</code></td>\n</tr>\n<tr>\n<td><code>encodeTextureCluster(config, materials, out_assets)</code></td>\n<td>Jointly trains a shared MLP for several materials</td>\n</tr>\n</tbody></table>\n<p>The definitions in <code>&lt;cyntc/encode/config.hpp&gt;</code> and <code>&lt;cyntc/encode/encoder.hpp&gt;</code> are the public contract. See <a href=\"#/en/container/decode\">container decoding</a> and <a href=\"#/en/vulkan/device\">Vulkan integration</a> for consuming the result.</p>\n",
+      "text": "CMake integration # Add the CyNTC source tree to your project, then link the target matching your task: cmake Copy set ( CYNTC_ENABLE_VULKAN OFF CACHE BOOL \"\" FORCE ) set ( CYNTC_BUILD_CLI OFF CACHE BOOL \"\" FORCE ) set ( CYNTC_BUILD_TESTS OFF CACHE BOOL \"\" FORCE ) set ( CYNTC_BUILD_BENCH OFF CACHE BOOL \"\" FORCE ) add_subdirectory ( external/CyNTC ) target_link_libraries ( my_app PRIVATE CyNTC::encode ) target_compile_features ( my_app PRIVATE cxx_std_20 ) CyNTC::core provides container handling and reference decoding. CyNTC::encode links the core and adds encoding/image I/O. With Vulkan enabled, CyNTC::runtime provides GPU reconstruction. These are build-tree aliases; the current project does not define an installed find_package(CyNTC) package. Encode an in-memory image # Include <cyntc/encode/encoder.hpp> . FloatImage stores interleaved floats in [y * width + x][channel] order. Provide one InputTextureSpec for each corresponding image, with the desired channel count and color space. cpp Copy # include <cyntc/encode/encoder.hpp> # include <stdexcept> cyntc :: FloatImage image ; image . width = image . height = 16 ; image . channels = 4 ; image . pixels . resize ( 16 * 16 * 4 , 0.5f ) ; cyntc :: EncodeConfig config ; config . backend = cyntc :: EncodeBackend :: Cpu ; config . preset = cyntc :: QualityPreset :: Fast ; config . textures . emplace_back ( ) ; config . textures [ 0 ] . channel_count = 4 ; config . textures [ 0 ] . color_space = cyntc :: ColorSpace :: Linear ; cyntc :: CntcAsset asset ; const auto report = cyntc :: encodeTextures ( config , { image } , asset ) ; if ( ! report . ok ) throw std :: runtime_error ( report . error ) ; const auto saved = cyntc :: saveAssetToFile ( asset , \"example.cntc\" ) ; if ( ! saved ) throw std :: runtime_error ( saved . error ) ; To load files instead, fill config.textures[i].file_path and call encodeFromFiles(config, asset, outputPath) . An empty output path keeps the encoded result in memory. Public encoder API # Function / type Contract isGpuEncoderAvailable(std::string*) Reports whether a usable GPU training backend is available; optionally returns the device name encodeTextures(config, images, out_asset) Encodes in-memory inputs; inspect EncodeReport::ok and error encodeFromFiles(config, out_asset, output_path) Loads configured images, encodes, and optionally writes the asset EncodeReport Backend, timing, size and quality metrics; exposes toJsonString() and toHumanSummary() encodeTextureCluster(config, materials, out_assets) Jointly trains a shared MLP for several materials The definitions in <cyntc/encode/config.hpp> and <cyntc/encode/encoder.hpp> are the public contract. See container decoding and Vulkan integration for consuming the result. set(CYNTC_ENABLE_VULKAN OFF CACHE BOOL \"\" FORCE) set(CYNTC_BUILD_CLI OFF CACHE BOOL \"\" FORCE) set(CYNTC_BUILD_TESTS OFF CACHE BOOL \"\" FORCE) set(CYNTC_BUILD_BENCH OFF CACHE BOOL \"\" FORCE) add_subdirectory(external/CyNTC) target_link_libraries(my_app PRIVATE CyNTC::encode) target_compile_features(my_app PRIVATE cxx_std_20) #include <cyntc/encode/encoder.hpp> #include <stdexcept> cyntc::FloatImage image; image.width = image.height = 16; image.channels = 4; image.pixels.resize(16 * 16 * 4, 0.5f); cyntc::EncodeConfig config; config.backend = cyntc::EncodeBackend::Cpu; config.preset = cyntc::QualityPreset::Fast; config.textures.emplace_back(); config.textures[0].channel_count = 4; config.textures[0].color_space = cyntc::ColorSpace::Linear; cyntc::CntcAsset asset; const auto report = cyntc::encodeTextures(config, {image}, asset); if (!report.ok) throw std::runtime_error(report.error); const auto saved = cyntc::saveAssetToFile(asset, \"example.cntc\"); if (!saved) throw std::runtime_error(saved.error);",
+      "headings": [
+        {
+          "id": "cmake",
+          "text": "CMake integration",
+          "level": 2
+        },
+        {
+          "id": "encode-memory",
+          "text": "Encode an in-memory image",
+          "level": 2
+        },
+        {
+          "id": "api",
+          "text": "Public encoder API",
+          "level": 2
+        }
+      ],
+      "anchors": [
+        "L1",
+        "L2",
+        "L3",
+        "L4",
+        "L5",
+        "L6",
+        "L7",
+        "code-2-L1",
+        "code-2-L2",
+        "code-2-L3",
+        "code-2-L4",
+        "code-2-L5",
+        "code-2-L6",
+        "code-2-L7",
+        "code-2-L8",
+        "code-2-L9",
+        "code-2-L10",
+        "code-2-L11",
+        "code-2-L12",
+        "code-2-L13",
+        "code-2-L14",
+        "code-2-L15",
+        "code-2-L16",
+        "code-2-L17",
+        "code-2-L18",
+        "code-2-L19",
+        "code-2-L20"
+      ],
+      "searchSections": [
+        {
+          "anchor": "cmake",
+          "start": 20,
+          "end": 754
+        },
+        {
+          "anchor": "encode-memory",
+          "start": 783,
+          "end": 1970
+        },
+        {
+          "anchor": "api",
+          "start": 1992,
+          "end": 2739
+        }
+      ],
+      "languages": [
+        "cmake",
+        "cpp"
+      ],
+      "code": "set(CYNTC_ENABLE_VULKAN OFF CACHE BOOL \"\" FORCE)\nset(CYNTC_BUILD_CLI OFF CACHE BOOL \"\" FORCE)\nset(CYNTC_BUILD_TESTS OFF CACHE BOOL \"\" FORCE)\nset(CYNTC_BUILD_BENCH OFF CACHE BOOL \"\" FORCE)\nadd_subdirectory(external/CyNTC)\ntarget_link_libraries(my_app PRIVATE CyNTC::encode)\ntarget_compile_features(my_app PRIVATE cxx_std_20)\n#include <cyntc/encode/encoder.hpp>\n#include <stdexcept>\n\ncyntc::FloatImage image;\nimage.width = image.height = 16;\nimage.channels = 4;\nimage.pixels.resize(16 * 16 * 4, 0.5f);\n\ncyntc::EncodeConfig config;\nconfig.backend = cyntc::EncodeBackend::Cpu;\nconfig.preset = cyntc::QualityPreset::Fast;\nconfig.textures.emplace_back();\nconfig.textures[0].channel_count = 4;\nconfig.textures[0].color_space = cyntc::ColorSpace::Linear;\n\ncyntc::CntcAsset asset;\nconst auto report = cyntc::encodeTextures(config, {image}, asset);\nif (!report.ok) throw std::runtime_error(report.error);\nconst auto saved = cyntc::saveAssetToFile(asset, \"example.cntc\");\nif (!saved) throw std::runtime_error(saved.error);",
+      "assets": [],
+      "links": [
+        "#/en/container/decode",
+        "#/en/vulkan/device"
+      ]
+    },
+    {
+      "id": "overview",
+      "title": "CyNTC",
+      "description": "Neural texture compression for C++ applications and rendering engines.",
+      "section": "Guides",
+      "order": 0,
+      "revision": "1",
+      "locale": "en",
+      "html": "<h2 id=\"purpose\">What CyNTC does<a class=\"heading-anchor\" href=\"#/en/overview/purpose\" aria-label=\"Link to What CyNTC does\">#</a></h2><p>CyNTC 0.1.0 encodes textures into a <code>.cntc</code> container containing latent grids and a small multilayer perceptron (MLP). It packs one or more textures, with a combined total of 1–16 channels, into a shared neural representation. Mipmaps, quantized weights and optional BC7 hints travel with the asset.</p>\n<p>The encoder is written in C++20. CPU encoding and reference decoding work without Vulkan, Python, PyTorch or CUDA. The optional GPU encoder uses Vulkan 1.3 compute and Slang automatic differentiation.</p>\n<h2 id=\"workflows\">Choose a workflow<a class=\"heading-anchor\" href=\"#/en/overview/workflows\" aria-label=\"Link to Choose a workflow\">#</a></h2><table>\n<thead>\n<tr>\n<th>Goal</th>\n<th>Start here</th>\n</tr>\n</thead>\n<tbody><tr>\n<td>Build the encoder without a GPU</td>\n<td><a href=\"#/en/build/cpu\">CPU-only build</a></td>\n</tr>\n<tr>\n<td>Convert an image into a neural asset</td>\n<td><a href=\"#/en/encode/first-asset\">Encode a texture</a></td>\n</tr>\n<tr>\n<td>Pack material textures and choose their formats</td>\n<td><a href=\"#/en/configuration/textures\">Configuration</a></td>\n</tr>\n<tr>\n<td>Call the encoder from C++</td>\n<td><a href=\"#/en/integration/encode-memory\">Library integration</a></td>\n</tr>\n<tr>\n<td>Read a container or decode on the CPU</td>\n<td><a href=\"#/en/container/load\">Container and decoding</a></td>\n</tr>\n<tr>\n<td>Decode in a Vulkan engine</td>\n<td><a href=\"#/en/vulkan/device\">Vulkan integration</a></td>\n</tr>\n</tbody></table>\n<h2 id=\"modes\">GPU execution modes<a class=\"heading-anchor\" href=\"#/en/overview/modes\" aria-label=\"Link to GPU execution modes\">#</a></h2><ul>\n<li><strong>Mode A:</strong> evaluates the neural representation into an output buffer. Backends include FP16, INT8 dot products (DP4a) and optional NVIDIA cooperative vectors.</li>\n<li><strong>Mode B:</strong> reconstructs a virtual-texture tile and encodes its output blocks in one compute pass. The host integrates those blocks into its physical page cache.</li>\n<li><strong>Mode C:</strong> reconstructs a complete texture, including selected mip levels, into a native compressed Vulkan image.</li>\n</ul>\n<p>Modes B/C support BCn and ASTC paths. Cooperative matrices accelerate supported configurations. Hardware extensions and native ASTC sampling vary by device; query capabilities and select an available backend.</p>\n<figure class=\"diagram\"><svg role=\"img\" aria-label=\"Texture workflow\" aria-describedby=\"diagram-description-overview-0\" viewBox=\"0 0 950 100\" width=\"950\" height=\"100\" xmlns=\"http://www.w3.org/2000/svg\"><defs><marker id=\"arrow-overview-0\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"6\" markerHeight=\"6\" orient=\"auto-start-reverse\"><path d=\"M0 0 10 5 0 10Z\" style=\"fill:var(--accent,#278169);stroke:none\"/></marker></defs><path d=\"M210 31L240 31\" marker-end=\"url(#arrow-overview-0)\"/><path d=\"M450 31L480 31\" marker-end=\"url(#arrow-overview-0)\"/><path d=\"M690 31L720 31\" marker-end=\"url(#arrow-overview-0)\"/><rect x=\"0\" y=\"0\" width=\"210\" height=\"62\" rx=\"8\"/><text text-anchor=\"middle\" font-weight=\"600\"><tspan x=\"105\" y=\"35\">Source textures</tspan></text><rect x=\"240\" y=\"0\" width=\"210\" height=\"62\" rx=\"8\"/><text text-anchor=\"middle\" font-weight=\"600\"><tspan x=\"345\" y=\"35\">CPU / GPU encoder</tspan></text><rect x=\"480\" y=\"0\" width=\"210\" height=\"62\" rx=\"8\"/><text text-anchor=\"middle\" font-weight=\"600\"><tspan x=\"585\" y=\"35\">.cntc asset</tspan></text><rect x=\"720\" y=\"0\" width=\"210\" height=\"62\" rx=\"8\"/><text text-anchor=\"middle\" font-weight=\"600\"><tspan x=\"825\" y=\"35\">CPU / Vulkan decoder</tspan></text></svg><figcaption>Texture workflow</figcaption><details class=\"diagram-description\" id=\"diagram-description-overview-0\"><summary>Read the diagram explanation</summary><p>Encode source images once, then decode the neural asset using the CPU or Vulkan.</p><p>Elements: Source textures · CPU / GPU encoder · .cntc asset · CPU / Vulkan decoder</p><ol><li>Source textures → CPU / GPU encoder</li><li>CPU / GPU encoder → .cntc asset</li><li>.cntc asset → CPU / Vulkan decoder</li></ol></details></figure><h2 id=\"components\">Components and license<a class=\"heading-anchor\" href=\"#/en/overview/components\" aria-label=\"Link to Components and license\">#</a></h2><p><code>CyNTC::core</code> provides container I/O, CPU decoding and metrics. <code>CyNTC::encode</code> adds training and image I/O. <code>CyNTC::runtime</code> adds the optional Vulkan runtime. The <code>cyntc-encode</code> executable exposes offline encoding.</p>\n<p>CyNTC uses the MIT license. Third-party components retain their own licenses; see the repository&#39;s <a href=\"https://github.com/MrMybal/CyNTC/blob/main/THIRD_PARTY_NOTICES.md\" target=\"_blank\" rel=\"noopener noreferrer\">license inventory</a>. This manual uses CyDoc library 0.2.0 under the <a href=\"https://github.com/MrMybal/CyDoc/blob/main/LICENSE\" target=\"_blank\" rel=\"noopener noreferrer\">MIT license</a>. Its notice is included in the manual&#39;s <code>DocData/assets/notices/</code> folder.</p>\n",
+      "text": "What CyNTC does # CyNTC 0.1.0 encodes textures into a .cntc container containing latent grids and a small multilayer perceptron (MLP). It packs one or more textures, with a combined total of 1–16 channels, into a shared neural representation. Mipmaps, quantized weights and optional BC7 hints travel with the asset. The encoder is written in C++20. CPU encoding and reference decoding work without Vulkan, Python, PyTorch or CUDA. The optional GPU encoder uses Vulkan 1.3 compute and Slang automatic differentiation. Choose a workflow # Goal Start here Build the encoder without a GPU CPU-only build Convert an image into a neural asset Encode a texture Pack material textures and choose their formats Configuration Call the encoder from C++ Library integration Read a container or decode on the CPU Container and decoding Decode in a Vulkan engine Vulkan integration GPU execution modes # Mode A: evaluates the neural representation into an output buffer. Backends include FP16, INT8 dot products (DP4a) and optional NVIDIA cooperative vectors. Mode B: reconstructs a virtual-texture tile and encodes its output blocks in one compute pass. The host integrates those blocks into its physical page cache. Mode C: reconstructs a complete texture, including selected mip levels, into a native compressed Vulkan image. Modes B/C support BCn and ASTC paths. Cooperative matrices accelerate supported configurations. Hardware extensions and native ASTC sampling vary by device; query capabilities and select an available backend. Source textures CPU / GPU encoder .cntc asset CPU / Vulkan decoder Texture workflow Read the diagram explanation Encode source images once, then decode the neural asset using the CPU or Vulkan. Elements: Source textures · CPU / GPU encoder · .cntc asset · CPU / Vulkan decoder Source textures → CPU / GPU encoder CPU / GPU encoder → .cntc asset .cntc asset → CPU / Vulkan decoder Components and license # CyNTC::core provides container I/O, CPU decoding and metrics. CyNTC::encode adds training and image I/O. CyNTC::runtime adds the optional Vulkan runtime. The cyntc-encode executable exposes offline encoding. CyNTC uses the MIT license. Third-party components retain their own licenses; see the repository's license inventory . This manual uses CyDoc library 0.2.0 under the MIT license . Its notice is included in the manual's DocData/assets/notices/ folder.",
+      "headings": [
+        {
+          "id": "purpose",
+          "text": "What CyNTC does",
+          "level": 2
+        },
+        {
+          "id": "workflows",
+          "text": "Choose a workflow",
+          "level": 2
+        },
+        {
+          "id": "modes",
+          "text": "GPU execution modes",
+          "level": 2
+        },
+        {
+          "id": "components",
+          "text": "Components and license",
+          "level": 2
+        }
+      ],
+      "anchors": [],
+      "searchSections": [
+        {
+          "anchor": "purpose",
+          "start": 18,
+          "end": 516
+        },
+        {
+          "anchor": "workflows",
+          "start": 537,
+          "end": 867
+        },
+        {
+          "anchor": "modes",
+          "start": 890,
+          "end": 1903
+        },
+        {
+          "anchor": "components",
+          "start": 1929,
+          "end": 2387
+        }
+      ],
+      "languages": [],
+      "code": "",
+      "assets": [],
+      "links": [
+        "#/en/build/cpu",
+        "#/en/encode/first-asset",
+        "#/en/configuration/textures",
+        "#/en/integration/encode-memory",
+        "#/en/container/load",
+        "#/en/vulkan/device",
+        "https://github.com/MrMybal/CyNTC/blob/main/THIRD_PARTY_NOTICES.md",
+        "https://github.com/MrMybal/CyDoc/blob/main/LICENSE"
+      ],
+      "kind": "guide"
+    },
+    {
+      "id": "troubleshooting",
+      "title": "Troubleshooting",
+      "description": "Diagnose compiler setup, missing GPU support, input errors and quality issues.",
+      "section": "Guides",
+      "parent": "overview",
+      "order": 70,
+      "revision": "1",
+      "locale": "en",
+      "html": "<h2 id=\"build-errors\">Configuration or compilation fails<a class=\"heading-anchor\" href=\"#/en/troubleshooting/build-errors\" aria-label=\"Link to Configuration or compilation fails\">#</a></h2><p>If Ninja cannot find a C++ compiler on Windows, open an x64 Visual Studio developer shell and configure a fresh build directory. Check that the selected compiler supports C++20 and CMake is at least 3.24.</p>\n<p>If a dependency download fails, check access to the named upstream URL and retry configuration. For <code>slangc</code>, provide <code>-DCYNTC_SLANGC_PATH=/path/to/slangc</code> or leave automatic downloading enabled. CPU-only builds avoid the shader toolchain entirely.</p>\n<p>Do not reuse one CMake cache for several generators or compiler environments. Keep <a href=\"#/en/build/cpu\">CPU and Vulkan directories</a> distinct.</p>\n<h2 id=\"encoding\">Encoding fails or selects the CPU<a class=\"heading-anchor\" href=\"#/en/troubleshooting/encoding\" aria-label=\"Link to Encoding fails or selects the CPU\">#</a></h2><p>Run with <code>--backend cpu</code> to isolate input/encoder problems from GPU initialization. With <code>auto</code>, CPU selection can mean that GPU encoding was not compiled or no usable Vulkan 1.3 device was found. An explicit <code>gpu</code> request should be used only with a GPU-enabled build and a compatible driver.</p>\n<p>Check input paths relative to the working directory, image dimensions, per-input channel counts and the 16-channel combined limit. Create output folders first and read the encoder&#39;s error message. With JSON, place <code>--config</code> before command-line overrides.</p>\n<p>If preview or report output is missing, verify those destination paths separately. Inspect both the exit code and requested output files; an encoded container alone does not prove that every optional output was written.</p>\n<h2 id=\"quality\">Quality or speed is unexpected<a class=\"heading-anchor\" href=\"#/en/troubleshooting/quality\" aria-label=\"Link to Quality or speed is unexpected\">#</a></h2><p>Compare the correct packed texture&#39;s channels and color space. A normal map should not be treated as ordinary sRGB color. Try a larger training budget, another profile or FP16 storage, then compare the reported quality and file size. For more than four channels, inspect the selected profile and loss weights.</p>\n<p>Measure the backend and workload you intend to ship. Tile dimensions include borders, mip count changes total work, and GPU extensions affect available paths. Repository <a href=\"https://github.com/MrMybal/CyNTC/blob/main/benchmarks/RESULTS.md\" target=\"_blank\" rel=\"noopener noreferrer\">benchmark results</a> describe their own recorded workload; they are not performance promises for another device.</p>\n<h2 id=\"runtime\">Vulkan reconstruction fails<a class=\"heading-anchor\" href=\"#/en/troubleshooting/runtime\" aria-label=\"Link to Vulkan reconstruction fails\">#</a></h2><p>Check the result/error from initialization, asset upload and reconstruction. Verify that optional features were enabled on the logical device, the requested format is supported for its intended use, and resources remain alive until GPU work completes. Review buffer sizes, block dimensions and synchronization in the host integration.</p>\n<p>For an unsupported cooperative path, use automatic selection or an available FP16/DP4a backend. ASTC generation can be checked using host-readable blocks even when the device cannot sample ASTC natively. See <a href=\"#/en/vulkan/tiles\">Vulkan integration</a>.</p>\n",
+      "text": "Configuration or compilation fails # If Ninja cannot find a C++ compiler on Windows, open an x64 Visual Studio developer shell and configure a fresh build directory. Check that the selected compiler supports C++20 and CMake is at least 3.24. If a dependency download fails, check access to the named upstream URL and retry configuration. For slangc , provide -DCYNTC_SLANGC_PATH=/path/to/slangc or leave automatic downloading enabled. CPU-only builds avoid the shader toolchain entirely. Do not reuse one CMake cache for several generators or compiler environments. Keep CPU and Vulkan directories distinct. Encoding fails or selects the CPU # Run with --backend cpu to isolate input/encoder problems from GPU initialization. With auto , CPU selection can mean that GPU encoding was not compiled or no usable Vulkan 1.3 device was found. An explicit gpu request should be used only with a GPU-enabled build and a compatible driver. Check input paths relative to the working directory, image dimensions, per-input channel counts and the 16-channel combined limit. Create output folders first and read the encoder's error message. With JSON, place --config before command-line overrides. If preview or report output is missing, verify those destination paths separately. Inspect both the exit code and requested output files; an encoded container alone does not prove that every optional output was written. Quality or speed is unexpected # Compare the correct packed texture's channels and color space. A normal map should not be treated as ordinary sRGB color. Try a larger training budget, another profile or FP16 storage, then compare the reported quality and file size. For more than four channels, inspect the selected profile and loss weights. Measure the backend and workload you intend to ship. Tile dimensions include borders, mip count changes total work, and GPU extensions affect available paths. Repository benchmark results describe their own recorded workload; they are not performance promises for another device. Vulkan reconstruction fails # Check the result/error from initialization, asset upload and reconstruction. Verify that optional features were enabled on the logical device, the requested format is supported for its intended use, and resources remain alive until GPU work completes. Review buffer sizes, block dimensions and synchronization in the host integration. For an unsupported cooperative path, use automatic selection or an available FP16/DP4a backend. ASTC generation can be checked using host-readable blocks even when the device cannot sample ASTC natively. See Vulkan integration .",
+      "headings": [
+        {
+          "id": "build-errors",
+          "text": "Configuration or compilation fails",
+          "level": 2
+        },
+        {
+          "id": "encoding",
+          "text": "Encoding fails or selects the CPU",
+          "level": 2
+        },
+        {
+          "id": "quality",
+          "text": "Quality or speed is unexpected",
+          "level": 2
+        },
+        {
+          "id": "runtime",
+          "text": "Vulkan reconstruction fails",
+          "level": 2
+        }
+      ],
+      "anchors": [],
+      "searchSections": [
+        {
+          "anchor": "build-errors",
+          "start": 37,
+          "end": 607
+        },
+        {
+          "anchor": "encoding",
+          "start": 644,
+          "end": 1405
+        },
+        {
+          "anchor": "quality",
+          "start": 1439,
+          "end": 2028
+        },
+        {
+          "anchor": "runtime",
+          "start": 2059,
+          "end": 2622
+        }
+      ],
+      "languages": [],
+      "code": "",
+      "assets": [],
+      "links": [
+        "#/en/build/cpu",
+        "https://github.com/MrMybal/CyNTC/blob/main/benchmarks/RESULTS.md",
+        "#/en/vulkan/tiles"
+      ],
+      "kind": "guide"
+    },
+    {
+      "id": "vulkan",
+      "title": "Integrate the Vulkan runtime",
+      "description": "Manage borrowed devices, neural inference and compressed-image reconstruction.",
+      "section": "API",
+      "kind": "api",
+      "parent": "integration",
+      "order": 60,
+      "revision": "1",
+      "locale": "en",
+      "html": "<h2 id=\"device\">Device ownership and capabilities<a class=\"heading-anchor\" href=\"#/en/vulkan/device\" aria-label=\"Link to Device ownership and capabilities\">#</a></h2><p>Link <code>CyNTC::runtime</code> and include <code>&lt;cyntc/runtime/runtime.hpp&gt;</code>. Create your Vulkan instance, physical device, logical device, queues and command pools first. Fill <code>RuntimeCreateInfo</code> with these handles and the instance/device procedure-address functions, then call <code>VulkanRuntime::init(info, &amp;error)</code>.</p>\n<p>The runtime borrows <code>VkInstance</code> and <code>VkDevice</code>. It never owns them. Keep them alive until all GPU assets, pipelines, compressed images and runtime resources have been released. Optional flags (<code>enable_coop_matrix</code>, <code>enable_coop_vector</code>, <code>enable_subgroup_size_control</code>) describe features already enabled when creating the logical device; setting a flag does not enable a Vulkan extension.</p>\n<p>Inspect <code>capabilities()</code> for FP16, DP4a, cooperative operations and native ASTC support. Pipeline <code>supportsBackend()</code> and <code>resolveBackend()</code> report usable paths. Use automatic selection unless a specific available path is required.</p>\n<h2 id=\"mode-a\">Upload and Mode A<a class=\"heading-anchor\" href=\"#/en/vulkan/mode-a\" aria-label=\"Link to Upload and Mode A\">#</a></h2><p><code>uploadAsset(asset, transferQueue, commandPool, gpuAsset, apply_denorm, &amp;error)</code> creates the GPU representation. Check the returned boolean. Initialize <code>ModeAPipeline</code>, allocate a descriptor set with <code>allocateAndUpdateSet</code>, then record <code>cmdDispatch</code> with <code>ModeADispatchParams</code>.</p>\n<p>Mode A writes into a caller-provided output storage buffer. Set output dimensions, mip level and output stride consistently with the buffer allocation and packed channel count. Cooperative-vector dispatch uses the corresponding descriptor-set variant (<code>for_coopvec = true</code>). Manage command-buffer submission and the barriers required before consuming the output.</p>\n<h2 id=\"tiles\">Tile and full-texture reconstruction<a class=\"heading-anchor\" href=\"#/en/vulkan/tiles\" aria-label=\"Link to Tile and full-texture reconstruction\">#</a></h2><p><code>TileDecompressor</code> fuses latent sampling, neural inference and block encoding. Its tile primitive, <code>cmdDecompressTileToBlocks</code>, records work into the caller&#39;s command buffer. <code>TileDecompressParams</code> selects texture/mip, pixel origin, block counts, destination offsets/stride, format override, backend and hint use. Block dimensions depend on the chosen format: 4×4 for BCn and ASTC 4×4, 6×6 for ASTC 6×6.</p>\n<p>For Mode C, call <code>decompressFullTextureToImage(gpuAsset, options, queue, pool, image, &amp;time_ms, &amp;error)</code>. <code>FullDecompressOptions</code> selects a texture, mip range and format/backend overrides. <code>decompressMipToBlockBuffer</code> returns host-readable blocks for a selected region, useful when validating ASTC output on a device without ASTC sampling.</p>\n<p>Cooperative matrices are optional; ASTC 6×6 uses its dedicated FP16/DP4a path. Format generation and native sampling support are separate capabilities.</p>\n<h2 id=\"lifetime\">Resource lifetime and synchronization<a class=\"heading-anchor\" href=\"#/en/vulkan/lifetime\" aria-label=\"Link to Resource lifetime and synchronization\">#</a></h2><p>The host manages queue ownership, command-buffer use, barriers, destination image layouts and synchronization with rendering. A dedicated asynchronous compute queue is optional and must be integrated with the host&#39;s queue-family transfers when needed.</p>\n<p>Wait for outstanding work before freeing descriptor sets or resources. Release pipeline/decompressor objects, call <code>destroyAsset</code>, <code>destroyCompressedImage</code> and <code>destroyBuffer</code> for owned runtime allocations, then shut down the runtime before destroying the borrowed device. The public headers and <code>tests/vulkan/</code> provide concrete call sequences.</p>\n",
+      "text": "Device ownership and capabilities # Link CyNTC::runtime and include <cyntc/runtime/runtime.hpp> . Create your Vulkan instance, physical device, logical device, queues and command pools first. Fill RuntimeCreateInfo with these handles and the instance/device procedure-address functions, then call VulkanRuntime::init(info, &error) . The runtime borrows VkInstance and VkDevice . It never owns them. Keep them alive until all GPU assets, pipelines, compressed images and runtime resources have been released. Optional flags ( enable_coop_matrix , enable_coop_vector , enable_subgroup_size_control ) describe features already enabled when creating the logical device; setting a flag does not enable a Vulkan extension. Inspect capabilities() for FP16, DP4a, cooperative operations and native ASTC support. Pipeline supportsBackend() and resolveBackend() report usable paths. Use automatic selection unless a specific available path is required. Upload and Mode A # uploadAsset(asset, transferQueue, commandPool, gpuAsset, apply_denorm, &error) creates the GPU representation. Check the returned boolean. Initialize ModeAPipeline , allocate a descriptor set with allocateAndUpdateSet , then record cmdDispatch with ModeADispatchParams . Mode A writes into a caller-provided output storage buffer. Set output dimensions, mip level and output stride consistently with the buffer allocation and packed channel count. Cooperative-vector dispatch uses the corresponding descriptor-set variant ( for_coopvec = true ). Manage command-buffer submission and the barriers required before consuming the output. Tile and full-texture reconstruction # TileDecompressor fuses latent sampling, neural inference and block encoding. Its tile primitive, cmdDecompressTileToBlocks , records work into the caller's command buffer. TileDecompressParams selects texture/mip, pixel origin, block counts, destination offsets/stride, format override, backend and hint use. Block dimensions depend on the chosen format: 4×4 for BCn and ASTC 4×4, 6×6 for ASTC 6×6. For Mode C, call decompressFullTextureToImage(gpuAsset, options, queue, pool, image, &time_ms, &error) . FullDecompressOptions selects a texture, mip range and format/backend overrides. decompressMipToBlockBuffer returns host-readable blocks for a selected region, useful when validating ASTC output on a device without ASTC sampling. Cooperative matrices are optional; ASTC 6×6 uses its dedicated FP16/DP4a path. Format generation and native sampling support are separate capabilities. Resource lifetime and synchronization # The host manages queue ownership, command-buffer use, barriers, destination image layouts and synchronization with rendering. A dedicated asynchronous compute queue is optional and must be integrated with the host's queue-family transfers when needed. Wait for outstanding work before freeing descriptor sets or resources. Release pipeline/decompressor objects, call destroyAsset , destroyCompressedImage and destroyBuffer for owned runtime allocations, then shut down the runtime before destroying the borrowed device. The public headers and tests/vulkan/ provide concrete call sequences.",
+      "headings": [
+        {
+          "id": "device",
+          "text": "Device ownership and capabilities",
+          "level": 2
+        },
+        {
+          "id": "mode-a",
+          "text": "Upload and Mode A",
+          "level": 2
+        },
+        {
+          "id": "tiles",
+          "text": "Tile and full-texture reconstruction",
+          "level": 2
+        },
+        {
+          "id": "lifetime",
+          "text": "Resource lifetime and synchronization",
+          "level": 2
+        }
+      ],
+      "anchors": [],
+      "searchSections": [
+        {
+          "anchor": "device",
+          "start": 36,
+          "end": 942
+        },
+        {
+          "anchor": "mode-a",
+          "start": 963,
+          "end": 1596
+        },
+        {
+          "anchor": "tiles",
+          "start": 1636,
+          "end": 2521
+        },
+        {
+          "anchor": "lifetime",
+          "start": 2562,
+          "end": 3151
+        }
+      ],
+      "languages": [],
+      "code": "",
+      "assets": [],
+      "links": []
+    },
+    {
+      "id": "build",
+      "title": "Compiler CyNTC",
+      "description": "Compiler l’encodeur CPU ou activer Vulkan et Slang.",
+      "section": "Guides",
+      "parent": "overview",
+      "order": 10,
+      "sourceRevision": "1",
+      "locale": "fr",
+      "html": "<h2 id=\"requirements\">Prérequis<a class=\"heading-anchor\" href=\"#/fr/build/requirements\" aria-label=\"Lien vers Prérequis\">#</a></h2><p>Utilisez CMake 3.24+, Ninja, Git et un compilateur C++20. Sous Windows, travaillez dans un terminal de développement Visual Studio x64. CMake télécharge les dépendances depuis leurs dépôts officiels à la première configuration ; cette étape exige donc un accès réseau ou un cache de dépendances préparé.</p>\n<div class=\"code-block\"><div class=\"code-toolbar\"><span>sh</span><button type=\"button\" data-copy-code>Copier</button></div><pre><code class=\"language-bash\"><span class=\"code-line\" id=\"L1\" data-line=\"1\"><span class=\"token function\">git</span> clone https://github.com/MrMybal/CyNTC.git</span><span class=\"code-line\" id=\"L2\" data-line=\"2\"><span class=\"token builtin class-name\">cd</span> CyNTC</span></code></pre></div><h2 id=\"cpu\">Compilation CPU seule<a class=\"heading-anchor\" href=\"#/fr/build/cpu\" aria-label=\"Lien vers Compilation CPU seule\">#</a></h2><div class=\"code-block\"><div class=\"code-toolbar\"><span>sh</span><button type=\"button\" data-copy-code>Copier</button></div><pre><code class=\"language-bash\"><span class=\"code-line\" id=\"code-2-L1\" data-line=\"1\">cmake <span class=\"token parameter variable\">-S</span> <span class=\"token builtin class-name\">.</span> <span class=\"token parameter variable\">-B</span> build-cpu <span class=\"token parameter variable\">-G</span> Ninja <span class=\"token parameter variable\">-DCMAKE_BUILD_TYPE</span><span class=\"token operator\">=</span>Release <span class=\"token parameter variable\">-DCYNTC_ENABLE_VULKAN</span><span class=\"token operator\">=</span>OFF</span><span class=\"code-line\" id=\"code-2-L2\" data-line=\"2\">cmake <span class=\"token parameter variable\">--build</span> build-cpu <span class=\"token parameter variable\">--parallel</span></span><span class=\"code-line\" id=\"code-2-L3\" data-line=\"3\">ctest --test-dir build-cpu --output-on-failure</span></code></pre></div><p>Ces commandes créent <code>cyntc-encode</code> et <code>cyntc-tests-cpu</code> dans <code>build-cpu/</code> (avec <code>.exe</code> sous Windows). Exécutez <code>build-cpu/cyntc-encode --help</code> pour afficher les options de l’encodeur. Cette configuration ne demande ni chargeur Vulkan, ni pilote, ni compilateur Slang.</p>\n<h2 id=\"gpu\">Compilation Vulkan<a class=\"heading-anchor\" href=\"#/fr/build/gpu\" aria-label=\"Lien vers Compilation Vulkan\">#</a></h2><div class=\"code-block\"><div class=\"code-toolbar\"><span>sh</span><button type=\"button\" data-copy-code>Copier</button></div><pre><code class=\"language-bash\"><span class=\"code-line\" id=\"code-3-L1\" data-line=\"1\">cmake <span class=\"token parameter variable\">-S</span> <span class=\"token builtin class-name\">.</span> <span class=\"token parameter variable\">-B</span> build <span class=\"token parameter variable\">-G</span> Ninja <span class=\"token parameter variable\">-DCMAKE_BUILD_TYPE</span><span class=\"token operator\">=</span>Release <span class=\"token parameter variable\">-DCYNTC_ENABLE_VULKAN</span><span class=\"token operator\">=</span>ON</span><span class=\"code-line\" id=\"code-3-L2\" data-line=\"2\">cmake <span class=\"token parameter variable\">--build</span> build <span class=\"token parameter variable\">--parallel</span></span><span class=\"code-line\" id=\"code-3-L3\" data-line=\"3\">ctest --test-dir build --output-on-failure</span></code></pre></div><p>Le runtime GPU demande un périphérique Vulkan 1.3 utilisable et un chargeur au moment de l’exécution. CMake récupère les en-têtes Vulkan et volk. Il détecte <code>slangc</code> sur le système ou télécharge la distribution officielle sélectionnée par <code>CYNTC_SLANG_VERSION</code> (<code>2026.23</code> par défaut). Les shaders sont compilés pendant la construction. Les opérations coopératives facultatives exigent des extensions compatibles et des fonctionnalités activées sur le périphérique.</p>\n<h2 id=\"options\">Options CMake<a class=\"heading-anchor\" href=\"#/fr/build/options\" aria-label=\"Lien vers Options CMake\">#</a></h2><table>\n<thead>\n<tr>\n<th>Option</th>\n<th>Valeur par défaut</th>\n<th>Effet</th>\n</tr>\n</thead>\n<tbody><tr>\n<td><code>CYNTC_ENABLE_VULKAN</code></td>\n<td><code>ON</code></td>\n<td>Compiler l’encodage GPU, le runtime et les shaders</td>\n</tr>\n<tr>\n<td><code>CYNTC_FETCH_SLANG</code></td>\n<td><code>ON</code></td>\n<td>Télécharger Slang s’il est absent</td>\n</tr>\n<tr>\n<td><code>CYNTC_SLANGC_PATH</code></td>\n<td>Vide</td>\n<td>Indiquer explicitement le chemin de <code>slangc</code></td>\n</tr>\n<tr>\n<td><code>CYNTC_SLANG_VERSION</code></td>\n<td><code>2026.23</code></td>\n<td>Version Slang téléchargée automatiquement</td>\n</tr>\n<tr>\n<td><code>CYNTC_BUILD_CLI</code></td>\n<td><code>ON</code></td>\n<td>Compiler <code>cyntc-encode</code></td>\n</tr>\n<tr>\n<td><code>CYNTC_BUILD_TESTS</code></td>\n<td><code>ON</code></td>\n<td>Compiler les tests CPU et les tests Vulkan facultatifs</td>\n</tr>\n<tr>\n<td><code>CYNTC_BUILD_BENCH</code></td>\n<td><code>ON</code></td>\n<td>Compiler <code>cyntc-bench</code> si Vulkan est activé</td>\n</tr>\n</tbody></table>\n<p>Utilisez des répertoires de sortie distincts pour les compilations CPU et Vulkan. Les applications qui intègrent CyNTC peuvent désactiver son exécutable, ses tests et ses benchmarks avant d’ajouter son sous-répertoire CMake. Poursuivez avec l’<a href=\"#/fr/integration/cmake\">intégration de la bibliothèque</a>.</p>\n",
+      "text": "Prérequis # Utilisez CMake 3.24+, Ninja, Git et un compilateur C++20. Sous Windows, travaillez dans un terminal de développement Visual Studio x64. CMake télécharge les dépendances depuis leurs dépôts officiels à la première configuration ; cette étape exige donc un accès réseau ou un cache de dépendances préparé. sh Copier git clone https://github.com/MrMybal/CyNTC.git cd CyNTC Compilation CPU seule # sh Copier cmake -S . -B build-cpu -G Ninja -DCMAKE_BUILD_TYPE = Release -DCYNTC_ENABLE_VULKAN = OFF cmake --build build-cpu --parallel ctest --test-dir build-cpu --output-on-failure Ces commandes créent cyntc-encode et cyntc-tests-cpu dans build-cpu/ (avec .exe sous Windows). Exécutez build-cpu/cyntc-encode --help pour afficher les options de l’encodeur. Cette configuration ne demande ni chargeur Vulkan, ni pilote, ni compilateur Slang. Compilation Vulkan # sh Copier cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE = Release -DCYNTC_ENABLE_VULKAN = ON cmake --build build --parallel ctest --test-dir build --output-on-failure Le runtime GPU demande un périphérique Vulkan 1.3 utilisable et un chargeur au moment de l’exécution. CMake récupère les en-têtes Vulkan et volk. Il détecte slangc sur le système ou télécharge la distribution officielle sélectionnée par CYNTC_SLANG_VERSION ( 2026.23 par défaut). Les shaders sont compilés pendant la construction. Les opérations coopératives facultatives exigent des extensions compatibles et des fonctionnalités activées sur le périphérique. Options CMake # Option Valeur par défaut Effet CYNTC_ENABLE_VULKAN ON Compiler l’encodage GPU, le runtime et les shaders CYNTC_FETCH_SLANG ON Télécharger Slang s’il est absent CYNTC_SLANGC_PATH Vide Indiquer explicitement le chemin de slangc CYNTC_SLANG_VERSION 2026.23 Version Slang téléchargée automatiquement CYNTC_BUILD_CLI ON Compiler cyntc-encode CYNTC_BUILD_TESTS ON Compiler les tests CPU et les tests Vulkan facultatifs CYNTC_BUILD_BENCH ON Compiler cyntc-bench si Vulkan est activé Utilisez des répertoires de sortie distincts pour les compilations CPU et Vulkan. Les applications qui intègrent CyNTC peuvent désactiver son exécutable, ses tests et ses benchmarks avant d’ajouter son sous-répertoire CMake. Poursuivez avec l’ intégration de la bibliothèque . git clone https://github.com/MrMybal/CyNTC.git cd CyNTC cmake -S . -B build-cpu -G Ninja -DCMAKE_BUILD_TYPE=Release -DCYNTC_ENABLE_VULKAN=OFF cmake --build build-cpu --parallel ctest --test-dir build-cpu --output-on-failure cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCYNTC_ENABLE_VULKAN=ON cmake --build build --parallel ctest --test-dir build --output-on-failure",
+      "headings": [
+        {
+          "id": "requirements",
+          "text": "Prérequis",
+          "level": 2
+        },
+        {
+          "id": "cpu",
+          "text": "Compilation CPU seule",
+          "level": 2
+        },
+        {
+          "id": "gpu",
+          "text": "Compilation Vulkan",
+          "level": 2
+        },
+        {
+          "id": "options",
+          "text": "Options CMake",
+          "level": 2
+        }
+      ],
+      "anchors": [
+        "L1",
+        "L2",
+        "code-2-L1",
+        "code-2-L2",
+        "code-2-L3",
+        "code-3-L1",
+        "code-3-L2",
+        "code-3-L3"
+      ],
+      "searchSections": [
+        {
+          "anchor": "requirements",
+          "start": 12,
+          "end": 381
+        },
+        {
+          "anchor": "cpu",
+          "start": 406,
+          "end": 846
+        },
+        {
+          "anchor": "gpu",
+          "start": 868,
+          "end": 1496
+        },
+        {
+          "anchor": "options",
+          "start": 1513,
+          "end": 2265
+        }
+      ],
+      "languages": [
+        "bash"
+      ],
+      "code": "git clone https://github.com/MrMybal/CyNTC.git\ncd CyNTC\ncmake -S . -B build-cpu -G Ninja -DCMAKE_BUILD_TYPE=Release -DCYNTC_ENABLE_VULKAN=OFF\ncmake --build build-cpu --parallel\nctest --test-dir build-cpu --output-on-failure\ncmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCYNTC_ENABLE_VULKAN=ON\ncmake --build build --parallel\nctest --test-dir build --output-on-failure",
+      "assets": [],
+      "links": [
+        "#/fr/integration/cmake"
+      ],
+      "kind": "guide",
+      "revision": "a329c055273f"
+    },
+    {
+      "id": "configuration",
+      "title": "Configurer un regroupement de matériaux",
+      "description": "Définir les canaux, espaces colorimétriques et paramètres d’encodage en JSON.",
+      "section": "Guides",
+      "parent": "encode",
+      "order": 30,
+      "sourceRevision": "1",
+      "locale": "fr",
+      "html": "<h2 id=\"textures\">Configuration des textures<a class=\"heading-anchor\" href=\"#/fr/configuration/textures\" aria-label=\"Lien vers Configuration des textures\">#</a></h2><p>Enregistrez cet exemple dans <code>material.json</code>. Les chemins d’entrée sont résolus depuis le répertoire de travail du processus : lancez la commande dans le dossier contenant les images ou utilisez des chemins absolus.</p>\n<div class=\"code-block\"><div class=\"code-toolbar\"><span>json</span><button type=\"button\" data-copy-code>Copier</button></div><pre><code class=\"language-json\"><span class=\"code-line\" id=\"L1\" data-line=\"1\"><span class=\"token punctuation\">{</span></span><span class=\"code-line\" id=\"L2\" data-line=\"2\">  <span class=\"token property\">\"backend\"</span><span class=\"token operator\">:</span> <span class=\"token string\">\"auto\"</span><span class=\"token punctuation\">,</span></span><span class=\"code-line\" id=\"L3\" data-line=\"3\">  <span class=\"token property\">\"preset\"</span><span class=\"token operator\">:</span> <span class=\"token string\">\"balanced\"</span><span class=\"token punctuation\">,</span></span><span class=\"code-line\" id=\"L4\" data-line=\"4\">  <span class=\"token property\">\"profile\"</span><span class=\"token operator\">:</span> <span class=\"token string\">\"standard64\"</span><span class=\"token punctuation\">,</span></span><span class=\"code-line\" id=\"L5\" data-line=\"5\">  <span class=\"token property\">\"max_mips\"</span><span class=\"token operator\">:</span> <span class=\"token number\">0</span><span class=\"token punctuation\">,</span></span><span class=\"code-line\" id=\"L6\" data-line=\"6\">  <span class=\"token property\">\"generate_bc7_hints\"</span><span class=\"token operator\">:</span> <span class=\"token boolean\">true</span><span class=\"token punctuation\">,</span></span><span class=\"code-line\" id=\"L7\" data-line=\"7\">  <span class=\"token property\">\"textures\"</span><span class=\"token operator\">:</span> <span class=\"token punctuation\">[</span></span><span class=\"code-line\" id=\"L8\" data-line=\"8\">    <span class=\"token punctuation\">{</span> <span class=\"token property\">\"name\"</span><span class=\"token operator\">:</span> <span class=\"token string\">\"albedo\"</span><span class=\"token punctuation\">,</span> <span class=\"token property\">\"path\"</span><span class=\"token operator\">:</span> <span class=\"token string\">\"albedo.png\"</span><span class=\"token punctuation\">,</span> <span class=\"token property\">\"channels\"</span><span class=\"token operator\">:</span> <span class=\"token number\">4</span><span class=\"token punctuation\">,</span> <span class=\"token property\">\"color_space\"</span><span class=\"token operator\">:</span> <span class=\"token string\">\"sRGB\"</span><span class=\"token punctuation\">,</span> <span class=\"token property\">\"desktop_format\"</span><span class=\"token operator\">:</span> <span class=\"token string\">\"BC7\"</span><span class=\"token punctuation\">,</span> <span class=\"token property\">\"arm_format\"</span><span class=\"token operator\">:</span> <span class=\"token string\">\"ASTC_4x4\"</span><span class=\"token punctuation\">,</span> <span class=\"token property\">\"loss_weight\"</span><span class=\"token operator\">:</span> <span class=\"token number\">1.0</span> <span class=\"token punctuation\">}</span><span class=\"token punctuation\">,</span></span><span class=\"code-line\" id=\"L9\" data-line=\"9\">    <span class=\"token punctuation\">{</span> <span class=\"token property\">\"name\"</span><span class=\"token operator\">:</span> <span class=\"token string\">\"normal\"</span><span class=\"token punctuation\">,</span> <span class=\"token property\">\"path\"</span><span class=\"token operator\">:</span> <span class=\"token string\">\"normal.png\"</span><span class=\"token punctuation\">,</span> <span class=\"token property\">\"channels\"</span><span class=\"token operator\">:</span> <span class=\"token number\">2</span><span class=\"token punctuation\">,</span> <span class=\"token property\">\"color_space\"</span><span class=\"token operator\">:</span> <span class=\"token string\">\"NormalXY\"</span><span class=\"token punctuation\">,</span> <span class=\"token property\">\"desktop_format\"</span><span class=\"token operator\">:</span> <span class=\"token string\">\"BC5\"</span><span class=\"token punctuation\">,</span> <span class=\"token property\">\"arm_format\"</span><span class=\"token operator\">:</span> <span class=\"token string\">\"ASTC_4x4\"</span><span class=\"token punctuation\">,</span> <span class=\"token property\">\"loss_weight\"</span><span class=\"token operator\">:</span> <span class=\"token number\">1.0</span> <span class=\"token punctuation\">}</span></span><span class=\"code-line\" id=\"L10\" data-line=\"10\">  <span class=\"token punctuation\">]</span></span><span class=\"code-line\" id=\"L11\" data-line=\"11\"><span class=\"token punctuation\">}</span></span></code></pre></div><div class=\"code-block\"><div class=\"code-toolbar\"><span>sh</span><button type=\"button\" data-copy-code>Copier</button></div><pre><code class=\"language-bash\"><span class=\"code-line\" id=\"code-2-L1\" data-line=\"1\">build/cyntc-encode <span class=\"token parameter variable\">--config</span> material.json <span class=\"token parameter variable\">--output</span> material.cntc</span></code></pre></div><p>Chaque source fournit de 1 à 4 canaux. Les entrées regroupées doivent avoir des dimensions compatibles et totaliser de 1 à 16 canaux. La ligne de commande traite les arguments dans l’ordre ; un <code>--config</code> placé plus tard peut remplacer les paramètres ou textures déjà indiqués. Placez <code>--config</code> d’abord, puis les options qui doivent le remplacer.</p>\n<h2 id=\"formats\">Couleur et formats cibles<a class=\"heading-anchor\" href=\"#/fr/configuration/formats\" aria-label=\"Lien vers Couleur et formats cibles\">#</a></h2><p>Utilisez <code>sRGB</code> pour la couleur, <code>Linear</code> pour les données linéaires, <code>NormalXY</code> pour les normales à deux canaux et <code>HDR_Log</code> pour la transformation HDR. Les formats de bureau comprennent <code>BC1</code>, <code>BC3</code>, <code>BC4</code>, <code>BC5</code>, <code>BC6H</code>, <code>BC7</code> et <code>None</code>. Les cibles ARM comprennent <code>ASTC_4x4</code>, <code>ASTC_6x6</code> et <code>None</code>.</p>\n<p>Ces paramètres décrivent les textures regroupées et les formats de reconstruction visés. Ils ne prouvent pas que le GPU courant peut échantillonner tous ces formats. Interrogez le support matériel avant de créer ou d’échantillonner une image compressée.</p>\n<h2 id=\"training\">Réseau et entraînement<a class=\"heading-anchor\" href=\"#/fr/configuration/training\" aria-label=\"Lien vers Réseau et entraînement\">#</a></h2><table>\n<thead>\n<tr>\n<th>Champs JSON</th>\n<th>Signification</th>\n</tr>\n</thead>\n<tbody><tr>\n<td><code>latent_format</code>, <code>weight_format</code></td>\n<td>Stockage <code>int8</code> ou <code>fp16</code></td>\n</tr>\n<tr>\n<td><code>grid0_channels</code>, <code>grid1_channels</code></td>\n<td>Nombres de caractéristiques latentes ; utiliser des multiples de quatre dans la plage prise en charge de 4 à 16</td>\n</tr>\n<tr>\n<td><code>grid0_scale_log2</code>, <code>grid1_scale_log2</code></td>\n<td>Puissances de réduction des grilles ; valeurs par défaut 2 et 4</td>\n</tr>\n<tr>\n<td><code>pos_encoding_dims</code></td>\n<td>Caractéristiques positionnelles : 8 ou 16</td>\n</tr>\n<tr>\n<td><code>num_steps</code>, <code>batch_size</code></td>\n<td>Budgets explicites ; zéro sélectionne les préréglages</td>\n</tr>\n<tr>\n<td><code>lr_latent</code>, <code>lr_mlp</code></td>\n<td>Taux d’apprentissage des grilles et du MLP</td>\n</tr>\n<tr>\n<td><code>seed</code></td>\n<td>Graine d’entraînement ; 1337 par défaut</td>\n</tr>\n<tr>\n<td><code>mlp_id</code></td>\n<td>Référence du MLP enregistrée dans le conteneur</td>\n</tr>\n</tbody></table>\n<p>La structure C++ <code>EncodeConfig</code> expose aussi <code>cpu_threads</code>, <code>verbose</code>, <code>generate_mipmaps</code>, <code>activation</code> et <code>qat_start_fraction</code> ; le chargeur JSON actuel n’importe pas ces champs. Consultez <code>include/cyntc/encode/config.hpp</code> pour la structure publique complète. Utilisez l’<a href=\"#/fr/container/cluster\">API C++ de regroupement</a> pour entraîner conjointement un MLP partagé.</p>\n",
+      "text": "Configuration des textures # Enregistrez cet exemple dans material.json . Les chemins d’entrée sont résolus depuis le répertoire de travail du processus : lancez la commande dans le dossier contenant les images ou utilisez des chemins absolus. json Copier { \"backend\" : \"auto\" , \"preset\" : \"balanced\" , \"profile\" : \"standard64\" , \"max_mips\" : 0 , \"generate_bc7_hints\" : true , \"textures\" : [ { \"name\" : \"albedo\" , \"path\" : \"albedo.png\" , \"channels\" : 4 , \"color_space\" : \"sRGB\" , \"desktop_format\" : \"BC7\" , \"arm_format\" : \"ASTC_4x4\" , \"loss_weight\" : 1.0 } , { \"name\" : \"normal\" , \"path\" : \"normal.png\" , \"channels\" : 2 , \"color_space\" : \"NormalXY\" , \"desktop_format\" : \"BC5\" , \"arm_format\" : \"ASTC_4x4\" , \"loss_weight\" : 1.0 } ] } sh Copier build/cyntc-encode --config material.json --output material.cntc Chaque source fournit de 1 à 4 canaux. Les entrées regroupées doivent avoir des dimensions compatibles et totaliser de 1 à 16 canaux. La ligne de commande traite les arguments dans l’ordre ; un --config placé plus tard peut remplacer les paramètres ou textures déjà indiqués. Placez --config d’abord, puis les options qui doivent le remplacer. Couleur et formats cibles # Utilisez sRGB pour la couleur, Linear pour les données linéaires, NormalXY pour les normales à deux canaux et HDR_Log pour la transformation HDR. Les formats de bureau comprennent BC1 , BC3 , BC4 , BC5 , BC6H , BC7 et None . Les cibles ARM comprennent ASTC_4x4 , ASTC_6x6 et None . Ces paramètres décrivent les textures regroupées et les formats de reconstruction visés. Ils ne prouvent pas que le GPU courant peut échantillonner tous ces formats. Interrogez le support matériel avant de créer ou d’échantillonner une image compressée. Réseau et entraînement # Champs JSON Signification latent_format , weight_format Stockage int8 ou fp16 grid0_channels , grid1_channels Nombres de caractéristiques latentes ; utiliser des multiples de quatre dans la plage prise en charge de 4 à 16 grid0_scale_log2 , grid1_scale_log2 Puissances de réduction des grilles ; valeurs par défaut 2 et 4 pos_encoding_dims Caractéristiques positionnelles : 8 ou 16 num_steps , batch_size Budgets explicites ; zéro sélectionne les préréglages lr_latent , lr_mlp Taux d’apprentissage des grilles et du MLP seed Graine d’entraînement ; 1337 par défaut mlp_id Référence du MLP enregistrée dans le conteneur La structure C++ EncodeConfig expose aussi cpu_threads , verbose , generate_mipmaps , activation et qat_start_fraction ; le chargeur JSON actuel n’importe pas ces champs. Consultez include/cyntc/encode/config.hpp pour la structure publique complète. Utilisez l’ API C++ de regroupement pour entraîner conjointement un MLP partagé. { \"backend\": \"auto\", \"preset\": \"balanced\", \"profile\": \"standard64\", \"max_mips\": 0, \"generate_bc7_hints\": true, \"textures\": [ { \"name\": \"albedo\", \"path\": \"albedo.png\", \"channels\": 4, \"color_space\": \"sRGB\", \"desktop_format\": \"BC7\", \"arm_format\": \"ASTC_4x4\", \"loss_weight\": 1.0 }, { \"name\": \"normal\", \"path\": \"normal.png\", \"channels\": 2, \"color_space\": \"NormalXY\", \"desktop_format\": \"BC5\", \"arm_format\": \"ASTC_4x4\", \"loss_weight\": 1.0 } ] } build/cyntc-encode --config material.json --output material.cntc",
+      "headings": [
+        {
+          "id": "textures",
+          "text": "Configuration des textures",
+          "level": 2
+        },
+        {
+          "id": "formats",
+          "text": "Couleur et formats cibles",
+          "level": 2
+        },
+        {
+          "id": "training",
+          "text": "Réseau et entraînement",
+          "level": 2
+        }
+      ],
+      "anchors": [
+        "L1",
+        "L2",
+        "L3",
+        "L4",
+        "L5",
+        "L6",
+        "L7",
+        "L8",
+        "L9",
+        "L10",
+        "L11",
+        "code-2-L1"
+      ],
+      "searchSections": [
+        {
+          "anchor": "textures",
+          "start": 29,
+          "end": 1150
+        },
+        {
+          "anchor": "formats",
+          "start": 1179,
+          "end": 1714
+        },
+        {
+          "anchor": "training",
+          "start": 1740,
+          "end": 2690
+        }
+      ],
+      "languages": [
+        "json",
+        "bash"
+      ],
+      "code": "{\n  \"backend\": \"auto\",\n  \"preset\": \"balanced\",\n  \"profile\": \"standard64\",\n  \"max_mips\": 0,\n  \"generate_bc7_hints\": true,\n  \"textures\": [\n    { \"name\": \"albedo\", \"path\": \"albedo.png\", \"channels\": 4, \"color_space\": \"sRGB\", \"desktop_format\": \"BC7\", \"arm_format\": \"ASTC_4x4\", \"loss_weight\": 1.0 },\n    { \"name\": \"normal\", \"path\": \"normal.png\", \"channels\": 2, \"color_space\": \"NormalXY\", \"desktop_format\": \"BC5\", \"arm_format\": \"ASTC_4x4\", \"loss_weight\": 1.0 }\n  ]\n}\nbuild/cyntc-encode --config material.json --output material.cntc",
+      "assets": [],
+      "links": [
+        "#/fr/container/cluster"
+      ],
+      "kind": "guide",
+      "revision": "d150b9a97388"
+    },
+    {
+      "id": "container",
+      "title": "Conteneurs et décodage CPU",
+      "description": "Charger des ressources neuronales, décoder des pixels et utiliser les références MLP partagées.",
+      "section": "API",
+      "kind": "api",
+      "parent": "integration",
+      "order": 50,
+      "sourceRevision": "1",
+      "locale": "fr",
+      "html": "<h2 id=\"load\">Charger et valider une ressource<a class=\"heading-anchor\" href=\"#/fr/container/load\" aria-label=\"Lien vers Charger et valider une ressource\">#</a></h2><p>Utilisez <code>&lt;cyntc/core/container.hpp&gt;</code> pour les entrées/sorties sur disque et en mémoire. <code>IoResult</code> contient <code>ok</code> et un message explicatif <code>error</code>, et se convertit explicitement en <code>bool</code>.</p>\n<div class=\"code-block\"><div class=\"code-toolbar\"><span>cpp</span><button type=\"button\" data-copy-code>Copier</button></div><pre><code class=\"language-cpp\"><span class=\"code-line\" id=\"L1\" data-line=\"1\"><span class=\"token macro property\"><span class=\"token directive-hash\">#</span><span class=\"token directive keyword\">include</span> <span class=\"token string\">&lt;cyntc/core/container.hpp></span></span></span><span class=\"code-line\" id=\"L2\" data-line=\"2\"><span class=\"token macro property\"><span class=\"token directive-hash\">#</span><span class=\"token directive keyword\">include</span> <span class=\"token string\">&lt;cyntc/core/decoder_cpu.hpp></span></span></span><span class=\"code-line\" id=\"L3\" data-line=\"3\"><span class=\"token macro property\"><span class=\"token directive-hash\">#</span><span class=\"token directive keyword\">include</span> <span class=\"token string\">&lt;stdexcept></span></span></span><span class=\"code-line\" id=\"L4\" data-line=\"4\"> </span><span class=\"code-line\" id=\"L5\" data-line=\"5\">cyntc<span class=\"token double-colon punctuation\">::</span>CntcAsset asset<span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"L6\" data-line=\"6\"><span class=\"token keyword\">const</span> <span class=\"token keyword\">auto</span> loaded <span class=\"token operator\">=</span> cyntc<span class=\"token double-colon punctuation\">::</span><span class=\"token function\">loadAssetFromFile</span><span class=\"token punctuation\">(</span><span class=\"token string\">\"material.cntc\"</span><span class=\"token punctuation\">,</span> asset<span class=\"token punctuation\">)</span><span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"L7\" data-line=\"7\"><span class=\"token keyword\">if</span> <span class=\"token punctuation\">(</span><span class=\"token operator\">!</span>loaded<span class=\"token punctuation\">)</span> <span class=\"token keyword\">throw</span> std<span class=\"token double-colon punctuation\">::</span><span class=\"token function\">runtime_error</span><span class=\"token punctuation\">(</span>loaded<span class=\"token punctuation\">.</span>error<span class=\"token punctuation\">)</span><span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"L8\" data-line=\"8\"><span class=\"token keyword\">const</span> <span class=\"token keyword\">auto</span> pixels <span class=\"token operator\">=</span> cyntc<span class=\"token double-colon punctuation\">::</span><span class=\"token function\">decodeMipCpu</span><span class=\"token punctuation\">(</span></span><span class=\"code-line\" id=\"L9\" data-line=\"9\">    asset<span class=\"token punctuation\">,</span> <span class=\"token number\">0</span><span class=\"token punctuation\">,</span> cyntc<span class=\"token double-colon punctuation\">::</span>CpuDecodePrecision<span class=\"token double-colon punctuation\">::</span>Float32<span class=\"token punctuation\">,</span> <span class=\"token boolean\">true</span><span class=\"token punctuation\">)</span><span class=\"token punctuation\">;</span></span></code></pre></div><p><code>serializeAsset(asset, bytes)</code> et <code>deserializeAsset(data, size, asset)</code> traitent les tampons en mémoire. <code>validateAsset(asset)</code> vérifie une ressource en mémoire. Le chargeur contrôle le format et l’intégrité CRC32 ; le CRC32 est une somme de contrôle d’intégrité, pas une authentification des données non fiables.</p>\n<h2 id=\"decode\">Décoder des pixels et des mips<a class=\"heading-anchor\" href=\"#/fr/container/decode\" aria-label=\"Lien vers Décoder des pixels et des mips\">#</a></h2><p><code>decodeMipCpu</code> renvoie des flottants entrelacés, avec <code>asset.header.num_channels</code> valeurs par pixel. Utilisez <code>first_channel</code> et <code>channel_count</code> de chaque texture pour extraire sa plage. Choisissez un indice de mip valide, inférieur à <code>asset.header.num_mips</code>.</p>\n<p><code>decodePixelCpu(asset, mip, u, v, out, precision, apply_denorm)</code> évalue un pixel. Allouez au moins <code>num_channels</code> flottants pour <code>out</code> et utilisez des coordonnées UV normalisées au centre du pixel. <code>apply_denorm</code> rétablit l’échelle et le biais enregistrés par texture.</p>\n<p><code>CpuDecodePrecision::Float32</code> fournit la référence déquantifiée ; <code>Float16</code> reproduit le calcul en demi-précision ; <code>Int8Dp4a</code> reproduit les produits scalaires quantifiés. Ces modes répondent à des comparaisons de précision différentes et ne produisent pas nécessairement les mêmes flottants.</p>\n<h2 id=\"layout\">Contenu du conteneur<a class=\"heading-anchor\" href=\"#/fr/container/layout\" aria-label=\"Lien vers Contenu du conteneur\">#</a></h2><p><code>CntcAsset</code> contient l’en-tête du fichier, les descripteurs des textures regroupées, les métadonnées des mips et grilles, les en-têtes et données MLP, les données latentes et les blocs facultatifs. <code>findMlp(mlp_id)</code> recherche le modèle référencé par une ressource. <code>effectiveBpp()</code>, <code>equivalentDesktopBpp()</code> et <code>equivalentArmBpp()</code> fournissent les comparaisons de taille.</p>\n<p>Utilisez le sérialiseur au lieu d’écrire directement la mémoire des objets C++. Préservez les blocs facultatifs et les métadonnées MLP et de canaux lorsque vous transformez les ressources. <code>BCH7</code> est un bloc facultatif d’indications pour la reconstruction BC7 ; il n’est pas requis pour le décodage neuronal de base.</p>\n<h2 id=\"cluster\">Regroupements à MLP partagé<a class=\"heading-anchor\" href=\"#/fr/container/cluster\" aria-label=\"Lien vers Regroupements à MLP partagé\">#</a></h2><p><code>encodeTextureCluster</code> reçoit un vecteur de matériaux, chacun composé de son vecteur de <code>FloatImage</code>. Il entraîne conjointement un MLP identifié par <code>config.mlp_id</code>, avec des grilles latentes propres à chaque matériau, et renvoie des objets <code>CntcAsset</code> distincts.</p>\n<p>Vérifiez <code>ClusterEncodeReport::ok</code>, <code>error</code> et les rapports par ressource. L’intégration doit préserver la relation au modèle partagé ; l’entraînement conjoint ne prouve pas à lui seul que l’hôte déduplique la mémoire ou le stockage du modèle. La ligne de commande expose actuellement l’encodage individuel de regroupements de textures ; utilisez l’API C++ pour entraîner plusieurs matériaux ensemble.</p>\n",
+      "text": "Charger et valider une ressource # Utilisez <cyntc/core/container.hpp> pour les entrées/sorties sur disque et en mémoire. IoResult contient ok et un message explicatif error , et se convertit explicitement en bool . cpp Copier # include <cyntc/core/container.hpp> # include <cyntc/core/decoder_cpu.hpp> # include <stdexcept> cyntc :: CntcAsset asset ; const auto loaded = cyntc :: loadAssetFromFile ( \"material.cntc\" , asset ) ; if ( ! loaded ) throw std :: runtime_error ( loaded . error ) ; const auto pixels = cyntc :: decodeMipCpu ( asset , 0 , cyntc :: CpuDecodePrecision :: Float32 , true ) ; serializeAsset(asset, bytes) et deserializeAsset(data, size, asset) traitent les tampons en mémoire. validateAsset(asset) vérifie une ressource en mémoire. Le chargeur contrôle le format et l’intégrité CRC32 ; le CRC32 est une somme de contrôle d’intégrité, pas une authentification des données non fiables. Décoder des pixels et des mips # decodeMipCpu renvoie des flottants entrelacés, avec asset.header.num_channels valeurs par pixel. Utilisez first_channel et channel_count de chaque texture pour extraire sa plage. Choisissez un indice de mip valide, inférieur à asset.header.num_mips . decodePixelCpu(asset, mip, u, v, out, precision, apply_denorm) évalue un pixel. Allouez au moins num_channels flottants pour out et utilisez des coordonnées UV normalisées au centre du pixel. apply_denorm rétablit l’échelle et le biais enregistrés par texture. CpuDecodePrecision::Float32 fournit la référence déquantifiée ; Float16 reproduit le calcul en demi-précision ; Int8Dp4a reproduit les produits scalaires quantifiés. Ces modes répondent à des comparaisons de précision différentes et ne produisent pas nécessairement les mêmes flottants. Contenu du conteneur # CntcAsset contient l’en-tête du fichier, les descripteurs des textures regroupées, les métadonnées des mips et grilles, les en-têtes et données MLP, les données latentes et les blocs facultatifs. findMlp(mlp_id) recherche le modèle référencé par une ressource. effectiveBpp() , equivalentDesktopBpp() et equivalentArmBpp() fournissent les comparaisons de taille. Utilisez le sérialiseur au lieu d’écrire directement la mémoire des objets C++. Préservez les blocs facultatifs et les métadonnées MLP et de canaux lorsque vous transformez les ressources. BCH7 est un bloc facultatif d’indications pour la reconstruction BC7 ; il n’est pas requis pour le décodage neuronal de base. Regroupements à MLP partagé # encodeTextureCluster reçoit un vecteur de matériaux, chacun composé de son vecteur de FloatImage . Il entraîne conjointement un MLP identifié par config.mlp_id , avec des grilles latentes propres à chaque matériau, et renvoie des objets CntcAsset distincts. Vérifiez ClusterEncodeReport::ok , error et les rapports par ressource. L’intégration doit préserver la relation au modèle partagé ; l’entraînement conjoint ne prouve pas à lui seul que l’hôte déduplique la mémoire ou le stockage du modèle. La ligne de commande expose actuellement l’encodage individuel de regroupements de textures ; utilisez l’API C++ pour entraîner plusieurs matériaux ensemble. #include <cyntc/core/container.hpp> #include <cyntc/core/decoder_cpu.hpp> #include <stdexcept> cyntc::CntcAsset asset; const auto loaded = cyntc::loadAssetFromFile(\"material.cntc\", asset); if (!loaded) throw std::runtime_error(loaded.error); const auto pixels = cyntc::decodeMipCpu( asset, 0, cyntc::CpuDecodePrecision::Float32, true);",
+      "headings": [
+        {
+          "id": "load",
+          "text": "Charger et valider une ressource",
+          "level": 2
+        },
+        {
+          "id": "decode",
+          "text": "Décoder des pixels et des mips",
+          "level": 2
+        },
+        {
+          "id": "layout",
+          "text": "Contenu du conteneur",
+          "level": 2
+        },
+        {
+          "id": "cluster",
+          "text": "Regroupements à MLP partagé",
+          "level": 2
+        }
+      ],
+      "anchors": [
+        "L1",
+        "L2",
+        "L3",
+        "L4",
+        "L5",
+        "L6",
+        "L7",
+        "L8",
+        "L9"
+      ],
+      "searchSections": [
+        {
+          "anchor": "load",
+          "start": 35,
+          "end": 906
+        },
+        {
+          "anchor": "decode",
+          "start": 940,
+          "end": 1738
+        },
+        {
+          "anchor": "layout",
+          "start": 1762,
+          "end": 2439
+        },
+        {
+          "anchor": "cluster",
+          "start": 2470,
+          "end": 3126
+        }
+      ],
+      "languages": [
+        "cpp"
+      ],
+      "code": "#include <cyntc/core/container.hpp>\n#include <cyntc/core/decoder_cpu.hpp>\n#include <stdexcept>\n\ncyntc::CntcAsset asset;\nconst auto loaded = cyntc::loadAssetFromFile(\"material.cntc\", asset);\nif (!loaded) throw std::runtime_error(loaded.error);\nconst auto pixels = cyntc::decodeMipCpu(\n    asset, 0, cyntc::CpuDecodePrecision::Float32, true);",
+      "assets": [],
+      "links": [],
+      "revision": "b438715dafe0"
+    },
+    {
+      "id": "encode",
+      "title": "Encoder des textures",
+      "description": "Produire une ressource .cntc, un rapport de qualité et un aperçu décodé.",
+      "section": "Guides",
+      "parent": "overview",
+      "order": 20,
+      "sourceRevision": "1",
+      "locale": "fr",
+      "html": "<h2 id=\"first-asset\">Première ressource<a class=\"heading-anchor\" href=\"#/fr/encode/first-asset\" aria-label=\"Lien vers Première ressource\">#</a></h2><p>Compilez l’<a href=\"#/fr/build/cpu\">encodeur CPU</a>, puis fournissez une image PNG, TGA, HDR ou EXR. Depuis la racine du dépôt :</p>\n<div class=\"code-block\"><div class=\"code-toolbar\"><span>sh</span><button type=\"button\" data-copy-code>Copier</button></div><pre><code class=\"language-bash\"><span class=\"code-line\" id=\"L1\" data-line=\"1\">build-cpu/cyntc-encode <span class=\"token parameter variable\">--input</span> albedo.png <span class=\"token parameter variable\">--channels</span> <span class=\"token number\">4</span> <span class=\"token parameter variable\">--output</span> albedo.cntc <span class=\"token parameter variable\">--backend</span> cpu <span class=\"token parameter variable\">--preset</span> fast --report-json report.json --decode-preview preview.png</span></code></pre></div><p>Sous Windows, l’exécutable se nomme <code>build-cpu/cyntc-encode.exe</code>. Remplacez <code>albedo.png</code> par le chemin de votre image. Créez les répertoires de sortie au préalable. Un encodage réussi écrit la ressource <code>.cntc</code>, affiche son résumé et produit, sur demande, les métriques JSON et un aperçu PNG de la première texture regroupée au mip 0.</p>\n<p>Vérifiez le code de sortie et comparez l’aperçu à l’original. L’entraînement entraîne des pertes ; la qualité dépend de l’image, de la résolution latente, du profil du réseau, de la quantification et du budget d’entraînement.</p>\n<h2 id=\"quality\">Implémentation et qualité<a class=\"heading-anchor\" href=\"#/fr/encode/quality\" aria-label=\"Lien vers Implémentation et qualité\">#</a></h2><p><code>--backend auto</code> privilégie un GPU utilisable et se replie sur le CPU. <code>gpu</code> demande l’encodeur Vulkan ; <code>cpu</code> sélectionne explicitement l’encodeur C++. Une compilation CPU seule ne peut pas encoder sur GPU.</p>\n<p>Les préréglages <code>--preset fast</code>, <code>balanced</code> et <code>high</code> choisissent des budgets de 400, 1200 et 2500 étapes. Utilisez <code>--steps N</code> et <code>--batch N</code> pour remplacer le nombre d’étapes et la taille du mini-lot. Le profil par défaut est <code>tiny32</code> ; au-delà de quatre canaux au total, les configurations qui utilisent ce profil par défaut sélectionnent automatiquement <code>standard64</code>.</p>\n<h2 id=\"packing\">Regrouper les textures et les mipmaps<a class=\"heading-anchor\" href=\"#/fr/encode/packing\" aria-label=\"Lien vers Regrouper les textures et les mipmaps\">#</a></h2><p>Répétez <code>--input</code> et placez <code>--channels</code> immédiatement après l’entrée concernée. Le total doit rester limité à 16 canaux.</p>\n<div class=\"code-block\"><div class=\"code-toolbar\"><span>sh</span><button type=\"button\" data-copy-code>Copier</button></div><pre><code class=\"language-bash\"><span class=\"code-line\" id=\"code-2-L1\" data-line=\"1\">build/cyntc-encode <span class=\"token parameter variable\">--input</span> albedo.png <span class=\"token parameter variable\">--channels</span> <span class=\"token number\">4</span> <span class=\"token parameter variable\">--input</span> normal.png <span class=\"token parameter variable\">--channels</span> <span class=\"token number\">2</span> <span class=\"token parameter variable\">--output</span> material.cntc <span class=\"token parameter variable\">--backend</span> auto <span class=\"token parameter variable\">--mips</span> <span class=\"token number\">0</span> --bc7-hints</span></code></pre></div><p>Utilisez une <a href=\"#/fr/configuration/textures\">configuration JSON</a> pour définir l’espace colorimétrique, les formats cibles et le poids dans la fonction de perte de chaque texture. <code>--mips 1</code> conserve le niveau de base (valeur par défaut) ; <code>--mips 0</code> génère la chaîne complète prise en charge jusqu’à 4×4. Une valeur positive limite le nombre de niveaux.</p>\n<h2 id=\"reports\">Stockage et rapports<a class=\"heading-anchor\" href=\"#/fr/encode/reports\" aria-label=\"Lien vers Stockage et rapports\">#</a></h2><p><code>--latent-format int8|fp16</code> et <code>--weight-format int8|fp16</code> choisissent le stockage des grilles latentes et des poids. INT8 est la valeur par défaut. <code>--bc7-hints</code> ajoute des indications facultatives <code>BCH7</code> de mode et de partition, en échange d’un fichier plus volumineux.</p>\n<p>Le rapport contient l’implémentation utilisée, les dimensions, les nombres de canaux et de mips, le temps d’entraînement, la taille du conteneur, les bits effectifs par pixel et les métriques de qualité du décodage CPU FP32 et DP4a. Les ratios de compression utilisent les formats cibles équivalents configurés. Vérifiez ces paramètres avant de comparer des regroupements de matériaux différents.</p>\n<p>Exécutez <code>cyntc-encode --help</code> pour consulter toutes les options. En cas d’échec, suivez le <a href=\"#/fr/troubleshooting/encoding\">guide de dépannage</a>.</p>\n",
+      "text": "Première ressource # Compilez l’ encodeur CPU , puis fournissez une image PNG, TGA, HDR ou EXR. Depuis la racine du dépôt : sh Copier build-cpu/cyntc-encode --input albedo.png --channels 4 --output albedo.cntc --backend cpu --preset fast --report-json report.json --decode-preview preview.png Sous Windows, l’exécutable se nomme build-cpu/cyntc-encode.exe . Remplacez albedo.png par le chemin de votre image. Créez les répertoires de sortie au préalable. Un encodage réussi écrit la ressource .cntc , affiche son résumé et produit, sur demande, les métriques JSON et un aperçu PNG de la première texture regroupée au mip 0. Vérifiez le code de sortie et comparez l’aperçu à l’original. L’entraînement entraîne des pertes ; la qualité dépend de l’image, de la résolution latente, du profil du réseau, de la quantification et du budget d’entraînement. Implémentation et qualité # --backend auto privilégie un GPU utilisable et se replie sur le CPU. gpu demande l’encodeur Vulkan ; cpu sélectionne explicitement l’encodeur C++. Une compilation CPU seule ne peut pas encoder sur GPU. Les préréglages --preset fast , balanced et high choisissent des budgets de 400, 1200 et 2500 étapes. Utilisez --steps N et --batch N pour remplacer le nombre d’étapes et la taille du mini-lot. Le profil par défaut est tiny32 ; au-delà de quatre canaux au total, les configurations qui utilisent ce profil par défaut sélectionnent automatiquement standard64 . Regrouper les textures et les mipmaps # Répétez --input et placez --channels immédiatement après l’entrée concernée. Le total doit rester limité à 16 canaux. sh Copier build/cyntc-encode --input albedo.png --channels 4 --input normal.png --channels 2 --output material.cntc --backend auto --mips 0 --bc7-hints Utilisez une configuration JSON pour définir l’espace colorimétrique, les formats cibles et le poids dans la fonction de perte de chaque texture. --mips 1 conserve le niveau de base (valeur par défaut) ; --mips 0 génère la chaîne complète prise en charge jusqu’à 4×4. Une valeur positive limite le nombre de niveaux. Stockage et rapports # --latent-format int8|fp16 et --weight-format int8|fp16 choisissent le stockage des grilles latentes et des poids. INT8 est la valeur par défaut. --bc7-hints ajoute des indications facultatives BCH7 de mode et de partition, en échange d’un fichier plus volumineux. Le rapport contient l’implémentation utilisée, les dimensions, les nombres de canaux et de mips, le temps d’entraînement, la taille du conteneur, les bits effectifs par pixel et les métriques de qualité du décodage CPU FP32 et DP4a. Les ratios de compression utilisent les formats cibles équivalents configurés. Vérifiez ces paramètres avant de comparer des regroupements de matériaux différents. Exécutez cyntc-encode --help pour consulter toutes les options. En cas d’échec, suivez le guide de dépannage . build-cpu/cyntc-encode --input albedo.png --channels 4 --output albedo.cntc --backend cpu --preset fast --report-json report.json --decode-preview preview.png build/cyntc-encode --input albedo.png --channels 4 --input normal.png --channels 2 --output material.cntc --backend auto --mips 0 --bc7-hints",
+      "headings": [
+        {
+          "id": "first-asset",
+          "text": "Première ressource",
+          "level": 2
+        },
+        {
+          "id": "quality",
+          "text": "Implémentation et qualité",
+          "level": 2
+        },
+        {
+          "id": "packing",
+          "text": "Regrouper les textures et les mipmaps",
+          "level": 2
+        },
+        {
+          "id": "reports",
+          "text": "Stockage et rapports",
+          "level": 2
+        }
+      ],
+      "anchors": [
+        "L1",
+        "code-2-L1"
+      ],
+      "searchSections": [
+        {
+          "anchor": "first-asset",
+          "start": 21,
+          "end": 849
+        },
+        {
+          "anchor": "quality",
+          "start": 878,
+          "end": 1439
+        },
+        {
+          "anchor": "packing",
+          "start": 1480,
+          "end": 2066
+        },
+        {
+          "anchor": "reports",
+          "start": 2090,
+          "end": 2861
+        }
+      ],
+      "languages": [
+        "bash"
+      ],
+      "code": "build-cpu/cyntc-encode --input albedo.png --channels 4 --output albedo.cntc --backend cpu --preset fast --report-json report.json --decode-preview preview.png\nbuild/cyntc-encode --input albedo.png --channels 4 --input normal.png --channels 2 --output material.cntc --backend auto --mips 0 --bc7-hints",
+      "assets": [],
+      "links": [
+        "#/fr/build/cpu",
+        "#/fr/configuration/textures",
+        "#/fr/troubleshooting/encoding"
+      ],
+      "kind": "guide",
+      "revision": "616e57754e0d"
+    },
+    {
+      "id": "integration",
+      "title": "Intégrer la bibliothèque C++",
+      "description": "Lier les cibles CMake publiques et encoder des textures en mémoire.",
+      "section": "API",
+      "kind": "api",
+      "order": 40,
+      "sourceRevision": "1",
+      "locale": "fr",
+      "html": "<h2 id=\"cmake\">Intégration CMake<a class=\"heading-anchor\" href=\"#/fr/integration/cmake\" aria-label=\"Lien vers Intégration CMake\">#</a></h2><p>Ajoutez les sources de CyNTC à votre projet, puis liez la cible adaptée à votre usage :</p>\n<div class=\"code-block\"><div class=\"code-toolbar\"><span>cmake</span><button type=\"button\" data-copy-code>Copier</button></div><pre><code class=\"language-cmake\"><span class=\"code-line\" id=\"L1\" data-line=\"1\"><span class=\"token keyword\">set</span><span class=\"token punctuation\">(</span>CYNTC_ENABLE_VULKAN <span class=\"token boolean\">OFF</span> <span class=\"token variable\">CACHE</span> BOOL <span class=\"token string\">\"\"</span> FORCE<span class=\"token punctuation\">)</span></span><span class=\"code-line\" id=\"L2\" data-line=\"2\"><span class=\"token keyword\">set</span><span class=\"token punctuation\">(</span>CYNTC_BUILD_CLI <span class=\"token boolean\">OFF</span> <span class=\"token variable\">CACHE</span> BOOL <span class=\"token string\">\"\"</span> FORCE<span class=\"token punctuation\">)</span></span><span class=\"code-line\" id=\"L3\" data-line=\"3\"><span class=\"token keyword\">set</span><span class=\"token punctuation\">(</span>CYNTC_BUILD_TESTS <span class=\"token boolean\">OFF</span> <span class=\"token variable\">CACHE</span> BOOL <span class=\"token string\">\"\"</span> FORCE<span class=\"token punctuation\">)</span></span><span class=\"code-line\" id=\"L4\" data-line=\"4\"><span class=\"token keyword\">set</span><span class=\"token punctuation\">(</span>CYNTC_BUILD_BENCH <span class=\"token boolean\">OFF</span> <span class=\"token variable\">CACHE</span> BOOL <span class=\"token string\">\"\"</span> FORCE<span class=\"token punctuation\">)</span></span><span class=\"code-line\" id=\"L5\" data-line=\"5\"><span class=\"token keyword\">add_subdirectory</span><span class=\"token punctuation\">(</span>external/CyNTC<span class=\"token punctuation\">)</span></span><span class=\"code-line\" id=\"L6\" data-line=\"6\"><span class=\"token keyword\">target_link_libraries</span><span class=\"token punctuation\">(</span>my_app <span class=\"token namespace\">PRIVATE</span> <span class=\"token inserted class-name\">CyNTC::encode</span><span class=\"token punctuation\">)</span></span><span class=\"code-line\" id=\"L7\" data-line=\"7\"><span class=\"token keyword\">target_compile_features</span><span class=\"token punctuation\">(</span>my_app <span class=\"token namespace\">PRIVATE</span> <span class=\"token property\">cxx_std_20</span><span class=\"token punctuation\">)</span></span></code></pre></div><p><code>CyNTC::core</code> fournit la gestion des conteneurs et le décodage de référence. <code>CyNTC::encode</code> lie le cœur et ajoute l’encodage et les entrées/sorties d’images. Lorsque Vulkan est activé, <code>CyNTC::runtime</code> fournit la reconstruction GPU. Il s’agit d’alias de l’arbre de compilation ; le projet ne définit actuellement aucun paquet installé <code>find_package(CyNTC)</code>.</p>\n<h2 id=\"encode-memory\">Encoder une image en mémoire<a class=\"heading-anchor\" href=\"#/fr/integration/encode-memory\" aria-label=\"Lien vers Encoder une image en mémoire\">#</a></h2><p>Incluez <code>&lt;cyntc/encode/encoder.hpp&gt;</code>. <code>FloatImage</code> conserve les flottants entrelacés dans l’ordre <code>[y * width + x][channel]</code>. Fournissez un <code>InputTextureSpec</code> pour chaque image correspondante, avec le nombre de canaux et l’espace colorimétrique souhaités.</p>\n<div class=\"code-block\"><div class=\"code-toolbar\"><span>cpp</span><button type=\"button\" data-copy-code>Copier</button></div><pre><code class=\"language-cpp\"><span class=\"code-line\" id=\"code-2-L1\" data-line=\"1\"><span class=\"token macro property\"><span class=\"token directive-hash\">#</span><span class=\"token directive keyword\">include</span> <span class=\"token string\">&lt;cyntc/encode/encoder.hpp></span></span></span><span class=\"code-line\" id=\"code-2-L2\" data-line=\"2\"><span class=\"token macro property\"><span class=\"token directive-hash\">#</span><span class=\"token directive keyword\">include</span> <span class=\"token string\">&lt;stdexcept></span></span></span><span class=\"code-line\" id=\"code-2-L3\" data-line=\"3\"> </span><span class=\"code-line\" id=\"code-2-L4\" data-line=\"4\">cyntc<span class=\"token double-colon punctuation\">::</span>FloatImage image<span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"code-2-L5\" data-line=\"5\">image<span class=\"token punctuation\">.</span>width <span class=\"token operator\">=</span> image<span class=\"token punctuation\">.</span>height <span class=\"token operator\">=</span> <span class=\"token number\">16</span><span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"code-2-L6\" data-line=\"6\">image<span class=\"token punctuation\">.</span>channels <span class=\"token operator\">=</span> <span class=\"token number\">4</span><span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"code-2-L7\" data-line=\"7\">image<span class=\"token punctuation\">.</span>pixels<span class=\"token punctuation\">.</span><span class=\"token function\">resize</span><span class=\"token punctuation\">(</span><span class=\"token number\">16</span> <span class=\"token operator\">*</span> <span class=\"token number\">16</span> <span class=\"token operator\">*</span> <span class=\"token number\">4</span><span class=\"token punctuation\">,</span> <span class=\"token number\">0.5f</span><span class=\"token punctuation\">)</span><span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"code-2-L8\" data-line=\"8\"> </span><span class=\"code-line\" id=\"code-2-L9\" data-line=\"9\">cyntc<span class=\"token double-colon punctuation\">::</span>EncodeConfig config<span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"code-2-L10\" data-line=\"10\">config<span class=\"token punctuation\">.</span>backend <span class=\"token operator\">=</span> cyntc<span class=\"token double-colon punctuation\">::</span>EncodeBackend<span class=\"token double-colon punctuation\">::</span>Cpu<span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"code-2-L11\" data-line=\"11\">config<span class=\"token punctuation\">.</span>preset <span class=\"token operator\">=</span> cyntc<span class=\"token double-colon punctuation\">::</span>QualityPreset<span class=\"token double-colon punctuation\">::</span>Fast<span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"code-2-L12\" data-line=\"12\">config<span class=\"token punctuation\">.</span>textures<span class=\"token punctuation\">.</span><span class=\"token function\">emplace_back</span><span class=\"token punctuation\">(</span><span class=\"token punctuation\">)</span><span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"code-2-L13\" data-line=\"13\">config<span class=\"token punctuation\">.</span>textures<span class=\"token punctuation\">[</span><span class=\"token number\">0</span><span class=\"token punctuation\">]</span><span class=\"token punctuation\">.</span>channel_count <span class=\"token operator\">=</span> <span class=\"token number\">4</span><span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"code-2-L14\" data-line=\"14\">config<span class=\"token punctuation\">.</span>textures<span class=\"token punctuation\">[</span><span class=\"token number\">0</span><span class=\"token punctuation\">]</span><span class=\"token punctuation\">.</span>color_space <span class=\"token operator\">=</span> cyntc<span class=\"token double-colon punctuation\">::</span>ColorSpace<span class=\"token double-colon punctuation\">::</span>Linear<span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"code-2-L15\" data-line=\"15\"> </span><span class=\"code-line\" id=\"code-2-L16\" data-line=\"16\">cyntc<span class=\"token double-colon punctuation\">::</span>CntcAsset asset<span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"code-2-L17\" data-line=\"17\"><span class=\"token keyword\">const</span> <span class=\"token keyword\">auto</span> report <span class=\"token operator\">=</span> cyntc<span class=\"token double-colon punctuation\">::</span><span class=\"token function\">encodeTextures</span><span class=\"token punctuation\">(</span>config<span class=\"token punctuation\">,</span> <span class=\"token punctuation\">{</span>image<span class=\"token punctuation\">}</span><span class=\"token punctuation\">,</span> asset<span class=\"token punctuation\">)</span><span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"code-2-L18\" data-line=\"18\"><span class=\"token keyword\">if</span> <span class=\"token punctuation\">(</span><span class=\"token operator\">!</span>report<span class=\"token punctuation\">.</span>ok<span class=\"token punctuation\">)</span> <span class=\"token keyword\">throw</span> std<span class=\"token double-colon punctuation\">::</span><span class=\"token function\">runtime_error</span><span class=\"token punctuation\">(</span>report<span class=\"token punctuation\">.</span>error<span class=\"token punctuation\">)</span><span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"code-2-L19\" data-line=\"19\"><span class=\"token keyword\">const</span> <span class=\"token keyword\">auto</span> saved <span class=\"token operator\">=</span> cyntc<span class=\"token double-colon punctuation\">::</span><span class=\"token function\">saveAssetToFile</span><span class=\"token punctuation\">(</span>asset<span class=\"token punctuation\">,</span> <span class=\"token string\">\"example.cntc\"</span><span class=\"token punctuation\">)</span><span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"code-2-L20\" data-line=\"20\"><span class=\"token keyword\">if</span> <span class=\"token punctuation\">(</span><span class=\"token operator\">!</span>saved<span class=\"token punctuation\">)</span> <span class=\"token keyword\">throw</span> std<span class=\"token double-colon punctuation\">::</span><span class=\"token function\">runtime_error</span><span class=\"token punctuation\">(</span>saved<span class=\"token punctuation\">.</span>error<span class=\"token punctuation\">)</span><span class=\"token punctuation\">;</span></span></code></pre></div><p>Pour charger des fichiers, renseignez plutôt <code>config.textures[i].file_path</code>, puis appelez <code>encodeFromFiles(config, asset, outputPath)</code>. Un chemin de sortie vide conserve le résultat encodé en mémoire.</p>\n<h2 id=\"api\">API publique de l’encodeur<a class=\"heading-anchor\" href=\"#/fr/integration/api\" aria-label=\"Lien vers API publique de l’encodeur\">#</a></h2><table>\n<thead>\n<tr>\n<th>Fonction / type</th>\n<th>Contrat</th>\n</tr>\n</thead>\n<tbody><tr>\n<td><code>isGpuEncoderAvailable(std::string*)</code></td>\n<td>Indique si l’entraînement GPU est disponible ; renvoie éventuellement le nom du périphérique</td>\n</tr>\n<tr>\n<td><code>encodeTextures(config, images, out_asset)</code></td>\n<td>Encode les entrées en mémoire ; vérifier <code>EncodeReport::ok</code> et <code>error</code></td>\n</tr>\n<tr>\n<td><code>encodeFromFiles(config, out_asset, output_path)</code></td>\n<td>Charge les images configurées, les encode et écrit éventuellement la ressource</td>\n</tr>\n<tr>\n<td><code>EncodeReport</code></td>\n<td>Métriques d’implémentation, de temps, de taille et de qualité ; expose <code>toJsonString()</code> et <code>toHumanSummary()</code></td>\n</tr>\n<tr>\n<td><code>encodeTextureCluster(config, materials, out_assets)</code></td>\n<td>Entraîne conjointement un MLP partagé par plusieurs matériaux</td>\n</tr>\n</tbody></table>\n<p>Les définitions de <code>&lt;cyntc/encode/config.hpp&gt;</code> et <code>&lt;cyntc/encode/encoder.hpp&gt;</code> constituent le contrat public. Consultez le <a href=\"#/fr/container/decode\">décodage du conteneur</a> et l’<a href=\"#/fr/vulkan/device\">intégration Vulkan</a> pour exploiter le résultat.</p>\n",
+      "text": "Intégration CMake # Ajoutez les sources de CyNTC à votre projet, puis liez la cible adaptée à votre usage : cmake Copier set ( CYNTC_ENABLE_VULKAN OFF CACHE BOOL \"\" FORCE ) set ( CYNTC_BUILD_CLI OFF CACHE BOOL \"\" FORCE ) set ( CYNTC_BUILD_TESTS OFF CACHE BOOL \"\" FORCE ) set ( CYNTC_BUILD_BENCH OFF CACHE BOOL \"\" FORCE ) add_subdirectory ( external/CyNTC ) target_link_libraries ( my_app PRIVATE CyNTC::encode ) target_compile_features ( my_app PRIVATE cxx_std_20 ) CyNTC::core fournit la gestion des conteneurs et le décodage de référence. CyNTC::encode lie le cœur et ajoute l’encodage et les entrées/sorties d’images. Lorsque Vulkan est activé, CyNTC::runtime fournit la reconstruction GPU. Il s’agit d’alias de l’arbre de compilation ; le projet ne définit actuellement aucun paquet installé find_package(CyNTC) . Encoder une image en mémoire # Incluez <cyntc/encode/encoder.hpp> . FloatImage conserve les flottants entrelacés dans l’ordre [y * width + x][channel] . Fournissez un InputTextureSpec pour chaque image correspondante, avec le nombre de canaux et l’espace colorimétrique souhaités. cpp Copier # include <cyntc/encode/encoder.hpp> # include <stdexcept> cyntc :: FloatImage image ; image . width = image . height = 16 ; image . channels = 4 ; image . pixels . resize ( 16 * 16 * 4 , 0.5f ) ; cyntc :: EncodeConfig config ; config . backend = cyntc :: EncodeBackend :: Cpu ; config . preset = cyntc :: QualityPreset :: Fast ; config . textures . emplace_back ( ) ; config . textures [ 0 ] . channel_count = 4 ; config . textures [ 0 ] . color_space = cyntc :: ColorSpace :: Linear ; cyntc :: CntcAsset asset ; const auto report = cyntc :: encodeTextures ( config , { image } , asset ) ; if ( ! report . ok ) throw std :: runtime_error ( report . error ) ; const auto saved = cyntc :: saveAssetToFile ( asset , \"example.cntc\" ) ; if ( ! saved ) throw std :: runtime_error ( saved . error ) ; Pour charger des fichiers, renseignez plutôt config.textures[i].file_path , puis appelez encodeFromFiles(config, asset, outputPath) . Un chemin de sortie vide conserve le résultat encodé en mémoire. API publique de l’encodeur # Fonction / type Contrat isGpuEncoderAvailable(std::string*) Indique si l’entraînement GPU est disponible ; renvoie éventuellement le nom du périphérique encodeTextures(config, images, out_asset) Encode les entrées en mémoire ; vérifier EncodeReport::ok et error encodeFromFiles(config, out_asset, output_path) Charge les images configurées, les encode et écrit éventuellement la ressource EncodeReport Métriques d’implémentation, de temps, de taille et de qualité ; expose toJsonString() et toHumanSummary() encodeTextureCluster(config, materials, out_assets) Entraîne conjointement un MLP partagé par plusieurs matériaux Les définitions de <cyntc/encode/config.hpp> et <cyntc/encode/encoder.hpp> constituent le contrat public. Consultez le décodage du conteneur et l’ intégration Vulkan pour exploiter le résultat. set(CYNTC_ENABLE_VULKAN OFF CACHE BOOL \"\" FORCE) set(CYNTC_BUILD_CLI OFF CACHE BOOL \"\" FORCE) set(CYNTC_BUILD_TESTS OFF CACHE BOOL \"\" FORCE) set(CYNTC_BUILD_BENCH OFF CACHE BOOL \"\" FORCE) add_subdirectory(external/CyNTC) target_link_libraries(my_app PRIVATE CyNTC::encode) target_compile_features(my_app PRIVATE cxx_std_20) #include <cyntc/encode/encoder.hpp> #include <stdexcept> cyntc::FloatImage image; image.width = image.height = 16; image.channels = 4; image.pixels.resize(16 * 16 * 4, 0.5f); cyntc::EncodeConfig config; config.backend = cyntc::EncodeBackend::Cpu; config.preset = cyntc::QualityPreset::Fast; config.textures.emplace_back(); config.textures[0].channel_count = 4; config.textures[0].color_space = cyntc::ColorSpace::Linear; cyntc::CntcAsset asset; const auto report = cyntc::encodeTextures(config, {image}, asset); if (!report.ok) throw std::runtime_error(report.error); const auto saved = cyntc::saveAssetToFile(asset, \"example.cntc\"); if (!saved) throw std::runtime_error(saved.error);",
+      "headings": [
+        {
+          "id": "cmake",
+          "text": "Intégration CMake",
+          "level": 2
+        },
+        {
+          "id": "encode-memory",
+          "text": "Encoder une image en mémoire",
+          "level": 2
+        },
+        {
+          "id": "api",
+          "text": "API publique de l’encodeur",
+          "level": 2
+        }
+      ],
+      "anchors": [
+        "L1",
+        "L2",
+        "L3",
+        "L4",
+        "L5",
+        "L6",
+        "L7",
+        "code-2-L1",
+        "code-2-L2",
+        "code-2-L3",
+        "code-2-L4",
+        "code-2-L5",
+        "code-2-L6",
+        "code-2-L7",
+        "code-2-L8",
+        "code-2-L9",
+        "code-2-L10",
+        "code-2-L11",
+        "code-2-L12",
+        "code-2-L13",
+        "code-2-L14",
+        "code-2-L15",
+        "code-2-L16",
+        "code-2-L17",
+        "code-2-L18",
+        "code-2-L19",
+        "code-2-L20"
+      ],
+      "searchSections": [
+        {
+          "anchor": "cmake",
+          "start": 20,
+          "end": 817
+        },
+        {
+          "anchor": "encode-memory",
+          "start": 849,
+          "end": 2103
+        },
+        {
+          "anchor": "api",
+          "start": 2133,
+          "end": 2948
+        }
+      ],
+      "languages": [
+        "cmake",
+        "cpp"
+      ],
+      "code": "set(CYNTC_ENABLE_VULKAN OFF CACHE BOOL \"\" FORCE)\nset(CYNTC_BUILD_CLI OFF CACHE BOOL \"\" FORCE)\nset(CYNTC_BUILD_TESTS OFF CACHE BOOL \"\" FORCE)\nset(CYNTC_BUILD_BENCH OFF CACHE BOOL \"\" FORCE)\nadd_subdirectory(external/CyNTC)\ntarget_link_libraries(my_app PRIVATE CyNTC::encode)\ntarget_compile_features(my_app PRIVATE cxx_std_20)\n#include <cyntc/encode/encoder.hpp>\n#include <stdexcept>\n\ncyntc::FloatImage image;\nimage.width = image.height = 16;\nimage.channels = 4;\nimage.pixels.resize(16 * 16 * 4, 0.5f);\n\ncyntc::EncodeConfig config;\nconfig.backend = cyntc::EncodeBackend::Cpu;\nconfig.preset = cyntc::QualityPreset::Fast;\nconfig.textures.emplace_back();\nconfig.textures[0].channel_count = 4;\nconfig.textures[0].color_space = cyntc::ColorSpace::Linear;\n\ncyntc::CntcAsset asset;\nconst auto report = cyntc::encodeTextures(config, {image}, asset);\nif (!report.ok) throw std::runtime_error(report.error);\nconst auto saved = cyntc::saveAssetToFile(asset, \"example.cntc\");\nif (!saved) throw std::runtime_error(saved.error);",
+      "assets": [],
+      "links": [
+        "#/fr/container/decode",
+        "#/fr/vulkan/device"
+      ],
+      "revision": "377bd0b6da51"
+    },
+    {
+      "id": "overview",
+      "title": "CyNTC",
+      "description": "Compression neuronale de textures pour applications C++ et moteurs de rendu.",
+      "section": "Guides",
+      "order": 0,
+      "sourceRevision": "1",
+      "locale": "fr",
+      "html": "<h2 id=\"purpose\">À quoi sert CyNTC<a class=\"heading-anchor\" href=\"#/fr/overview/purpose\" aria-label=\"Lien vers À quoi sert CyNTC\">#</a></h2><p>CyNTC 0.1.0 encode des textures dans un conteneur <code>.cntc</code> composé de grilles latentes et d’un petit perceptron multicouche (MLP). Il rassemble une ou plusieurs textures, pour un total de 1 à 16 canaux, dans une représentation neuronale commune. Les mipmaps, les poids quantifiés et les indications BC7 facultatives accompagnent la ressource.</p>\n<p>L’encodeur est écrit en C++20. L’encodage CPU et le décodage de référence fonctionnent sans Vulkan, Python, PyTorch ni CUDA. L’encodeur GPU facultatif utilise le calcul Vulkan 1.3 et la différentiation automatique de Slang.</p>\n<h2 id=\"workflows\">Choisir un parcours<a class=\"heading-anchor\" href=\"#/fr/overview/workflows\" aria-label=\"Lien vers Choisir un parcours\">#</a></h2><table>\n<thead>\n<tr>\n<th>Objectif</th>\n<th>Point de départ</th>\n</tr>\n</thead>\n<tbody><tr>\n<td>Compiler l’encodeur sans GPU</td>\n<td><a href=\"#/fr/build/cpu\">Compilation CPU</a></td>\n</tr>\n<tr>\n<td>Convertir une image en ressource neuronale</td>\n<td><a href=\"#/fr/encode/first-asset\">Encoder une texture</a></td>\n</tr>\n<tr>\n<td>Regrouper les textures d’un matériau et choisir leurs formats</td>\n<td><a href=\"#/fr/configuration/textures\">Configuration</a></td>\n</tr>\n<tr>\n<td>Appeler l’encodeur en C++</td>\n<td><a href=\"#/fr/integration/encode-memory\">Intégration de la bibliothèque</a></td>\n</tr>\n<tr>\n<td>Lire un conteneur ou décoder sur CPU</td>\n<td><a href=\"#/fr/container/load\">Conteneur et décodage</a></td>\n</tr>\n<tr>\n<td>Décoder dans un moteur Vulkan</td>\n<td><a href=\"#/fr/vulkan/device\">Intégration Vulkan</a></td>\n</tr>\n</tbody></table>\n<h2 id=\"modes\">Modes d’exécution GPU<a class=\"heading-anchor\" href=\"#/fr/overview/modes\" aria-label=\"Lien vers Modes d’exécution GPU\">#</a></h2><ul>\n<li><strong>Mode A :</strong> évalue la représentation neuronale dans un tampon de sortie. Les implémentations comprennent FP16, les produits scalaires INT8 (DP4a) et les vecteurs coopératifs NVIDIA facultatifs.</li>\n<li><strong>Mode B :</strong> reconstruit une tuile de texture virtuelle et encode ses blocs de sortie en une passe de calcul. L’application hôte intègre ces blocs dans son cache de pages physiques.</li>\n<li><strong>Mode C :</strong> reconstruit une texture complète, avec les niveaux de mip sélectionnés, dans une image Vulkan compressée native.</li>\n</ul>\n<p>Les modes B/C disposent de chemins BCn et ASTC. Les matrices coopératives accélèrent les configurations compatibles. Les extensions matérielles et l’échantillonnage ASTC natif dépendent du périphérique ; interrogez ses capacités et choisissez une implémentation disponible.</p>\n<figure class=\"diagram\"><svg role=\"img\" aria-label=\"Parcours d’une texture\" aria-describedby=\"diagram-description-overview-0\" viewBox=\"0 0 950 100\" width=\"950\" height=\"100\" xmlns=\"http://www.w3.org/2000/svg\"><defs><marker id=\"arrow-overview-0\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"6\" markerHeight=\"6\" orient=\"auto-start-reverse\"><path d=\"M0 0 10 5 0 10Z\" style=\"fill:var(--accent,#278169);stroke:none\"/></marker></defs><path d=\"M210 31L240 31\" marker-end=\"url(#arrow-overview-0)\"/><path d=\"M450 31L480 31\" marker-end=\"url(#arrow-overview-0)\"/><path d=\"M690 31L720 31\" marker-end=\"url(#arrow-overview-0)\"/><rect x=\"0\" y=\"0\" width=\"210\" height=\"62\" rx=\"8\"/><text text-anchor=\"middle\" font-weight=\"600\"><tspan x=\"105\" y=\"35\">Textures sources</tspan></text><rect x=\"240\" y=\"0\" width=\"210\" height=\"62\" rx=\"8\"/><text text-anchor=\"middle\" font-weight=\"600\"><tspan x=\"345\" y=\"35\">Encodeur CPU / GPU</tspan></text><rect x=\"480\" y=\"0\" width=\"210\" height=\"62\" rx=\"8\"/><text text-anchor=\"middle\" font-weight=\"600\"><tspan x=\"585\" y=\"35\">Ressource .cntc</tspan></text><rect x=\"720\" y=\"0\" width=\"210\" height=\"62\" rx=\"8\"/><text text-anchor=\"middle\" font-weight=\"600\"><tspan x=\"825\" y=\"35\">Décodeur CPU / Vulkan</tspan></text></svg><figcaption>Parcours d’une texture</figcaption><details class=\"diagram-description\" id=\"diagram-description-overview-0\"><summary>Lire l’explication du schéma</summary><p>Encodez les images sources une fois, puis décodez la ressource neuronale sur CPU ou avec Vulkan.</p><p>Éléments: Textures sources · Encodeur CPU / GPU · Ressource .cntc · Décodeur CPU / Vulkan</p><ol><li>Textures sources → Encodeur CPU / GPU</li><li>Encodeur CPU / GPU → Ressource .cntc</li><li>Ressource .cntc → Décodeur CPU / Vulkan</li></ol></details></figure><h2 id=\"components\">Composants et licence<a class=\"heading-anchor\" href=\"#/fr/overview/components\" aria-label=\"Lien vers Composants et licence\">#</a></h2><p><code>CyNTC::core</code> fournit les entrées/sorties du conteneur, le décodage CPU et les métriques. <code>CyNTC::encode</code> ajoute l’entraînement et les entrées/sorties d’images. <code>CyNTC::runtime</code> ajoute le runtime Vulkan facultatif. L’exécutable <code>cyntc-encode</code> permet l’encodage hors ligne.</p>\n<p>CyNTC utilise la licence MIT. Les composants tiers conservent leurs licences ; consultez l’<a href=\"https://github.com/MrMybal/CyNTC/blob/main/THIRD_PARTY_NOTICES.md\" target=\"_blank\" rel=\"noopener noreferrer\">inventaire des licences</a> du dépôt. Ce manuel utilise la bibliothèque CyDoc 0.2.0 sous <a href=\"https://github.com/MrMybal/CyDoc/blob/main/LICENSE\" target=\"_blank\" rel=\"noopener noreferrer\">licence MIT</a>. Sa notice est incluse dans le dossier <code>DocData/assets/notices/</code> du manuel.</p>\n",
+      "text": "À quoi sert CyNTC # CyNTC 0.1.0 encode des textures dans un conteneur .cntc composé de grilles latentes et d’un petit perceptron multicouche (MLP). Il rassemble une ou plusieurs textures, pour un total de 1 à 16 canaux, dans une représentation neuronale commune. Les mipmaps, les poids quantifiés et les indications BC7 facultatives accompagnent la ressource. L’encodeur est écrit en C++20. L’encodage CPU et le décodage de référence fonctionnent sans Vulkan, Python, PyTorch ni CUDA. L’encodeur GPU facultatif utilise le calcul Vulkan 1.3 et la différentiation automatique de Slang. Choisir un parcours # Objectif Point de départ Compiler l’encodeur sans GPU Compilation CPU Convertir une image en ressource neuronale Encoder une texture Regrouper les textures d’un matériau et choisir leurs formats Configuration Appeler l’encodeur en C++ Intégration de la bibliothèque Lire un conteneur ou décoder sur CPU Conteneur et décodage Décoder dans un moteur Vulkan Intégration Vulkan Modes d’exécution GPU # Mode A : évalue la représentation neuronale dans un tampon de sortie. Les implémentations comprennent FP16, les produits scalaires INT8 (DP4a) et les vecteurs coopératifs NVIDIA facultatifs. Mode B : reconstruit une tuile de texture virtuelle et encode ses blocs de sortie en une passe de calcul. L’application hôte intègre ces blocs dans son cache de pages physiques. Mode C : reconstruit une texture complète, avec les niveaux de mip sélectionnés, dans une image Vulkan compressée native. Les modes B/C disposent de chemins BCn et ASTC. Les matrices coopératives accélèrent les configurations compatibles. Les extensions matérielles et l’échantillonnage ASTC natif dépendent du périphérique ; interrogez ses capacités et choisissez une implémentation disponible. Textures sources Encodeur CPU / GPU Ressource .cntc Décodeur CPU / Vulkan Parcours d’une texture Lire l’explication du schéma Encodez les images sources une fois, puis décodez la ressource neuronale sur CPU ou avec Vulkan. Éléments: Textures sources · Encodeur CPU / GPU · Ressource .cntc · Décodeur CPU / Vulkan Textures sources → Encodeur CPU / GPU Encodeur CPU / GPU → Ressource .cntc Ressource .cntc → Décodeur CPU / Vulkan Composants et licence # CyNTC::core fournit les entrées/sorties du conteneur, le décodage CPU et les métriques. CyNTC::encode ajoute l’entraînement et les entrées/sorties d’images. CyNTC::runtime ajoute le runtime Vulkan facultatif. L’exécutable cyntc-encode permet l’encodage hors ligne. CyNTC utilise la licence MIT. Les composants tiers conservent leurs licences ; consultez l’ inventaire des licences du dépôt. Ce manuel utilise la bibliothèque CyDoc 0.2.0 sous licence MIT . Sa notice est incluse dans le dossier DocData/assets/notices/ du manuel.",
+      "headings": [
+        {
+          "id": "purpose",
+          "text": "À quoi sert CyNTC",
+          "level": 2
+        },
+        {
+          "id": "workflows",
+          "text": "Choisir un parcours",
+          "level": 2
+        },
+        {
+          "id": "modes",
+          "text": "Modes d’exécution GPU",
+          "level": 2
+        },
+        {
+          "id": "components",
+          "text": "Composants et licence",
+          "level": 2
+        }
+      ],
+      "anchors": [],
+      "searchSections": [
+        {
+          "anchor": "purpose",
+          "start": 20,
+          "end": 583
+        },
+        {
+          "anchor": "workflows",
+          "start": 606,
+          "end": 979
+        },
+        {
+          "anchor": "modes",
+          "start": 1004,
+          "end": 2196
+        },
+        {
+          "anchor": "components",
+          "start": 2221,
+          "end": 2749
+        }
+      ],
+      "languages": [],
+      "code": "",
+      "assets": [],
+      "links": [
+        "#/fr/build/cpu",
+        "#/fr/encode/first-asset",
+        "#/fr/configuration/textures",
+        "#/fr/integration/encode-memory",
+        "#/fr/container/load",
+        "#/fr/vulkan/device",
+        "https://github.com/MrMybal/CyNTC/blob/main/THIRD_PARTY_NOTICES.md",
+        "https://github.com/MrMybal/CyDoc/blob/main/LICENSE"
+      ],
+      "kind": "guide",
+      "revision": "22b73a1ab89c"
+    },
+    {
+      "id": "troubleshooting",
+      "title": "Dépannage",
+      "description": "Résoudre les problèmes de compilation, de GPU, d’entrées et de qualité.",
+      "section": "Guides",
+      "parent": "overview",
+      "order": 70,
+      "sourceRevision": "1",
+      "locale": "fr",
+      "html": "<h2 id=\"build-errors\">Échec de configuration ou de compilation<a class=\"heading-anchor\" href=\"#/fr/troubleshooting/build-errors\" aria-label=\"Lien vers Échec de configuration ou de compilation\">#</a></h2><p>Si Ninja ne trouve pas de compilateur C++ sous Windows, ouvrez un terminal de développement Visual Studio x64 et configurez un nouveau dossier de compilation. Vérifiez le support de C++20 et une version de CMake au moins égale à 3.24.</p>\n<p>Si une dépendance ne se télécharge pas, vérifiez l’accès à l’URL officielle indiquée, puis relancez la configuration. Pour <code>slangc</code>, fournissez <code>-DCYNTC_SLANGC_PATH=/path/to/slangc</code> ou laissez le téléchargement automatique activé. Une compilation CPU seule évite entièrement les outils de shaders.</p>\n<p>Ne réutilisez pas un cache CMake avec plusieurs générateurs ou environnements de compilation. Conservez des <a href=\"#/fr/build/cpu\">dossiers CPU et Vulkan</a> distincts.</p>\n<h2 id=\"encoding\">Échec d’encodage ou sélection du CPU<a class=\"heading-anchor\" href=\"#/fr/troubleshooting/encoding\" aria-label=\"Lien vers Échec d’encodage ou sélection du CPU\">#</a></h2><p>Utilisez <code>--backend cpu</code> pour isoler les problèmes d’entrée ou d’encodage de l’initialisation GPU. Avec <code>auto</code>, la sélection du CPU peut signifier que l’encodage GPU n’a pas été compilé ou qu’aucun périphérique Vulkan 1.3 utilisable n’a été trouvé. Réservez une demande explicite <code>gpu</code> à une compilation GPU avec un pilote compatible.</p>\n<p>Vérifiez les chemins depuis le répertoire de travail, les dimensions des images, le nombre de canaux par entrée et la limite totale de 16 canaux. Créez les répertoires de sortie et lisez le message d’erreur. En JSON, placez <code>--config</code> avant les options qui doivent le remplacer.</p>\n<p>Si l’aperçu ou le rapport manque, vérifiez séparément son chemin de destination. Contrôlez le code de sortie et les fichiers demandés ; la présence du conteneur ne prouve pas que toutes les sorties facultatives ont été écrites.</p>\n<h2 id=\"quality\">Qualité ou vitesse inattendue<a class=\"heading-anchor\" href=\"#/fr/troubleshooting/quality\" aria-label=\"Lien vers Qualité ou vitesse inattendue\">#</a></h2><p>Comparez les bons canaux de la texture regroupée et son espace colorimétrique. Une carte de normales ne doit pas être traitée comme une image sRGB ordinaire. Essayez davantage d’étapes, un autre profil ou un stockage FP16, puis comparez qualité et taille. Au-delà de quatre canaux, vérifiez le profil retenu et les poids dans la fonction de perte.</p>\n<p>Mesurez l’implémentation et la charge que vous comptez distribuer. Les dimensions des tuiles incluent les bordures, le nombre de mips change le travail total et les extensions GPU déterminent les chemins disponibles. Les <a href=\"https://github.com/MrMybal/CyNTC/blob/main/benchmarks/RESULTS.md\" target=\"_blank\" rel=\"noopener noreferrer\">résultats de benchmark</a> du dépôt décrivent leur charge enregistrée ; ils ne promettent pas les mêmes performances sur un autre périphérique.</p>\n<h2 id=\"runtime\">Échec de reconstruction Vulkan<a class=\"heading-anchor\" href=\"#/fr/troubleshooting/runtime\" aria-label=\"Lien vers Échec de reconstruction Vulkan\">#</a></h2><p>Consultez le résultat et l’erreur de l’initialisation, du téléversement et de la reconstruction. Vérifiez l’activation des fonctionnalités facultatives sur le périphérique logique, le support du format pour l’usage prévu et la durée de vie des ressources jusqu’à la fin du travail GPU. Contrôlez les tailles de tampons, dimensions des blocs et synchronisations de l’intégration hôte.</p>\n<p>Si un chemin coopératif n’est pas disponible, choisissez la sélection automatique ou une implémentation FP16/DP4a disponible. La génération ASTC se vérifie avec des blocs lisibles par le CPU même si le périphérique ne peut pas échantillonner ASTC nativement. Consultez l’<a href=\"#/fr/vulkan/tiles\">intégration Vulkan</a>.</p>\n",
+      "text": "Échec de configuration ou de compilation # Si Ninja ne trouve pas de compilateur C++ sous Windows, ouvrez un terminal de développement Visual Studio x64 et configurez un nouveau dossier de compilation. Vérifiez le support de C++20 et une version de CMake au moins égale à 3.24. Si une dépendance ne se télécharge pas, vérifiez l’accès à l’URL officielle indiquée, puis relancez la configuration. Pour slangc , fournissez -DCYNTC_SLANGC_PATH=/path/to/slangc ou laissez le téléchargement automatique activé. Une compilation CPU seule évite entièrement les outils de shaders. Ne réutilisez pas un cache CMake avec plusieurs générateurs ou environnements de compilation. Conservez des dossiers CPU et Vulkan distincts. Échec d’encodage ou sélection du CPU # Utilisez --backend cpu pour isoler les problèmes d’entrée ou d’encodage de l’initialisation GPU. Avec auto , la sélection du CPU peut signifier que l’encodage GPU n’a pas été compilé ou qu’aucun périphérique Vulkan 1.3 utilisable n’a été trouvé. Réservez une demande explicite gpu à une compilation GPU avec un pilote compatible. Vérifiez les chemins depuis le répertoire de travail, les dimensions des images, le nombre de canaux par entrée et la limite totale de 16 canaux. Créez les répertoires de sortie et lisez le message d’erreur. En JSON, placez --config avant les options qui doivent le remplacer. Si l’aperçu ou le rapport manque, vérifiez séparément son chemin de destination. Contrôlez le code de sortie et les fichiers demandés ; la présence du conteneur ne prouve pas que toutes les sorties facultatives ont été écrites. Qualité ou vitesse inattendue # Comparez les bons canaux de la texture regroupée et son espace colorimétrique. Une carte de normales ne doit pas être traitée comme une image sRGB ordinaire. Essayez davantage d’étapes, un autre profil ou un stockage FP16, puis comparez qualité et taille. Au-delà de quatre canaux, vérifiez le profil retenu et les poids dans la fonction de perte. Mesurez l’implémentation et la charge que vous comptez distribuer. Les dimensions des tuiles incluent les bordures, le nombre de mips change le travail total et les extensions GPU déterminent les chemins disponibles. Les résultats de benchmark du dépôt décrivent leur charge enregistrée ; ils ne promettent pas les mêmes performances sur un autre périphérique. Échec de reconstruction Vulkan # Consultez le résultat et l’erreur de l’initialisation, du téléversement et de la reconstruction. Vérifiez l’activation des fonctionnalités facultatives sur le périphérique logique, le support du format pour l’usage prévu et la durée de vie des ressources jusqu’à la fin du travail GPU. Contrôlez les tailles de tampons, dimensions des blocs et synchronisations de l’intégration hôte. Si un chemin coopératif n’est pas disponible, choisissez la sélection automatique ou une implémentation FP16/DP4a disponible. La génération ASTC se vérifie avec des blocs lisibles par le CPU même si le périphérique ne peut pas échantillonner ASTC nativement. Consultez l’ intégration Vulkan .",
+      "headings": [
+        {
+          "id": "build-errors",
+          "text": "Échec de configuration ou de compilation",
+          "level": 2
+        },
+        {
+          "id": "encoding",
+          "text": "Échec d’encodage ou sélection du CPU",
+          "level": 2
+        },
+        {
+          "id": "quality",
+          "text": "Qualité ou vitesse inattendue",
+          "level": 2
+        },
+        {
+          "id": "runtime",
+          "text": "Échec de reconstruction Vulkan",
+          "level": 2
+        }
+      ],
+      "anchors": [],
+      "searchSections": [
+        {
+          "anchor": "build-errors",
+          "start": 43,
+          "end": 714
+        },
+        {
+          "anchor": "encoding",
+          "start": 754,
+          "end": 1588
+        },
+        {
+          "anchor": "quality",
+          "start": 1621,
+          "end": 2329
+        },
+        {
+          "anchor": "runtime",
+          "start": 2363,
+          "end": 3039
+        }
+      ],
+      "languages": [],
+      "code": "",
+      "assets": [],
+      "links": [
+        "#/fr/build/cpu",
+        "https://github.com/MrMybal/CyNTC/blob/main/benchmarks/RESULTS.md",
+        "#/fr/vulkan/tiles"
+      ],
+      "kind": "guide",
+      "revision": "61922591eaae"
+    },
+    {
+      "id": "vulkan",
+      "title": "Intégrer le runtime Vulkan",
+      "description": "Gérer les périphériques empruntés, l’inférence neuronale et la reconstruction d’images compressées.",
+      "section": "API",
+      "kind": "api",
+      "parent": "integration",
+      "order": 60,
+      "sourceRevision": "1",
+      "locale": "fr",
+      "html": "<h2 id=\"device\">Propriété du périphérique et capacités<a class=\"heading-anchor\" href=\"#/fr/vulkan/device\" aria-label=\"Lien vers Propriété du périphérique et capacités\">#</a></h2><p>Liez <code>CyNTC::runtime</code> et incluez <code>&lt;cyntc/runtime/runtime.hpp&gt;</code>. Créez d’abord votre instance Vulkan, périphérique physique, périphérique logique, files et pools de commandes. Renseignez <code>RuntimeCreateInfo</code> avec ces handles et les fonctions de résolution des procédures de l’instance et du périphérique, puis appelez <code>VulkanRuntime::init(info, &amp;error)</code>.</p>\n<p>Le runtime emprunte <code>VkInstance</code> et <code>VkDevice</code>. Il n’en est jamais propriétaire. Gardez-les actifs jusqu’à la libération de toutes les ressources GPU, pipelines, images compressées et allocations du runtime. Les indicateurs facultatifs (<code>enable_coop_matrix</code>, <code>enable_coop_vector</code>, <code>enable_subgroup_size_control</code>) décrivent des fonctionnalités déjà activées à la création du périphérique logique ; positionner un indicateur n’active pas une extension Vulkan.</p>\n<p>Consultez <code>capabilities()</code> pour FP16, DP4a, les opérations coopératives et le support ASTC natif. <code>supportsBackend()</code> et <code>resolveBackend()</code> des pipelines indiquent les chemins utilisables. Préférez la sélection automatique sauf si un chemin particulier disponible est nécessaire.</p>\n<h2 id=\"mode-a\">Téléversement et mode A<a class=\"heading-anchor\" href=\"#/fr/vulkan/mode-a\" aria-label=\"Lien vers Téléversement et mode A\">#</a></h2><p><code>uploadAsset(asset, transferQueue, commandPool, gpuAsset, apply_denorm, &amp;error)</code> crée la représentation GPU. Vérifiez le booléen renvoyé. Initialisez <code>ModeAPipeline</code>, allouez un jeu de descripteurs avec <code>allocateAndUpdateSet</code>, puis enregistrez <code>cmdDispatch</code> avec <code>ModeADispatchParams</code>.</p>\n<p>Le mode A écrit dans un tampon de stockage fourni par l’appelant. Définissez les dimensions de sortie, le niveau de mip et le pas de sortie en accord avec l’allocation du tampon et le nombre de canaux regroupés. Le chemin des vecteurs coopératifs utilise la variante correspondante du jeu de descripteurs (<code>for_coopvec = true</code>). Gérez la soumission des commandes et les barrières nécessaires avant de lire la sortie.</p>\n<h2 id=\"tiles\">Reconstruction par tuiles ou texture entière<a class=\"heading-anchor\" href=\"#/fr/vulkan/tiles\" aria-label=\"Lien vers Reconstruction par tuiles ou texture entière\">#</a></h2><p><code>TileDecompressor</code> fusionne l’échantillonnage latent, l’inférence neuronale et l’encodage des blocs. Sa primitive <code>cmdDecompressTileToBlocks</code> enregistre le travail dans le tampon de commandes de l’appelant. <code>TileDecompressParams</code> sélectionne texture et mip, origine en pixels, nombres de blocs, offsets et pas de destination, formats imposés, implémentation et utilisation des indications. Les blocs dépendent du format : 4×4 pour BCn et ASTC 4×4, 6×6 pour ASTC 6×6.</p>\n<p>Pour le mode C, appelez <code>decompressFullTextureToImage(gpuAsset, options, queue, pool, image, &amp;time_ms, &amp;error)</code>. <code>FullDecompressOptions</code> sélectionne la texture, la plage de mips et les formats et implémentations imposés. <code>decompressMipToBlockBuffer</code> renvoie des blocs lisibles par le CPU pour une région donnée, ce qui aide à valider une sortie ASTC sur un périphérique sans échantillonnage ASTC.</p>\n<p>Les matrices coopératives sont facultatives ; ASTC 6×6 utilise son chemin FP16/DP4a dédié. La génération d’un format et son échantillonnage natif sont deux capacités distinctes.</p>\n<h2 id=\"lifetime\">Durée de vie et synchronisation<a class=\"heading-anchor\" href=\"#/fr/vulkan/lifetime\" aria-label=\"Lien vers Durée de vie et synchronisation\">#</a></h2><p>L’hôte gère la propriété des files, les tampons de commandes, les barrières, les dispositions des images et la synchronisation avec le rendu. Une file de calcul asynchrone dédiée est facultative et doit s’intégrer aux transferts entre familles de files de l’hôte si nécessaire.</p>\n<p>Attendez la fin du travail en cours avant de libérer les descripteurs ou ressources. Libérez les pipelines et décompresseurs, appelez <code>destroyAsset</code>, <code>destroyCompressedImage</code> et <code>destroyBuffer</code> pour les allocations concernées, puis arrêtez le runtime avant de détruire le périphérique emprunté. Les en-têtes publics et <code>tests/vulkan/</code> proposent des séquences d’appels concrètes.</p>\n",
+      "text": "Propriété du périphérique et capacités # Liez CyNTC::runtime et incluez <cyntc/runtime/runtime.hpp> . Créez d’abord votre instance Vulkan, périphérique physique, périphérique logique, files et pools de commandes. Renseignez RuntimeCreateInfo avec ces handles et les fonctions de résolution des procédures de l’instance et du périphérique, puis appelez VulkanRuntime::init(info, &error) . Le runtime emprunte VkInstance et VkDevice . Il n’en est jamais propriétaire. Gardez-les actifs jusqu’à la libération de toutes les ressources GPU, pipelines, images compressées et allocations du runtime. Les indicateurs facultatifs ( enable_coop_matrix , enable_coop_vector , enable_subgroup_size_control ) décrivent des fonctionnalités déjà activées à la création du périphérique logique ; positionner un indicateur n’active pas une extension Vulkan. Consultez capabilities() pour FP16, DP4a, les opérations coopératives et le support ASTC natif. supportsBackend() et resolveBackend() des pipelines indiquent les chemins utilisables. Préférez la sélection automatique sauf si un chemin particulier disponible est nécessaire. Téléversement et mode A # uploadAsset(asset, transferQueue, commandPool, gpuAsset, apply_denorm, &error) crée la représentation GPU. Vérifiez le booléen renvoyé. Initialisez ModeAPipeline , allouez un jeu de descripteurs avec allocateAndUpdateSet , puis enregistrez cmdDispatch avec ModeADispatchParams . Le mode A écrit dans un tampon de stockage fourni par l’appelant. Définissez les dimensions de sortie, le niveau de mip et le pas de sortie en accord avec l’allocation du tampon et le nombre de canaux regroupés. Le chemin des vecteurs coopératifs utilise la variante correspondante du jeu de descripteurs ( for_coopvec = true ). Gérez la soumission des commandes et les barrières nécessaires avant de lire la sortie. Reconstruction par tuiles ou texture entière # TileDecompressor fusionne l’échantillonnage latent, l’inférence neuronale et l’encodage des blocs. Sa primitive cmdDecompressTileToBlocks enregistre le travail dans le tampon de commandes de l’appelant. TileDecompressParams sélectionne texture et mip, origine en pixels, nombres de blocs, offsets et pas de destination, formats imposés, implémentation et utilisation des indications. Les blocs dépendent du format : 4×4 pour BCn et ASTC 4×4, 6×6 pour ASTC 6×6. Pour le mode C, appelez decompressFullTextureToImage(gpuAsset, options, queue, pool, image, &time_ms, &error) . FullDecompressOptions sélectionne la texture, la plage de mips et les formats et implémentations imposés. decompressMipToBlockBuffer renvoie des blocs lisibles par le CPU pour une région donnée, ce qui aide à valider une sortie ASTC sur un périphérique sans échantillonnage ASTC. Les matrices coopératives sont facultatives ; ASTC 6×6 utilise son chemin FP16/DP4a dédié. La génération d’un format et son échantillonnage natif sont deux capacités distinctes. Durée de vie et synchronisation # L’hôte gère la propriété des files, les tampons de commandes, les barrières, les dispositions des images et la synchronisation avec le rendu. Une file de calcul asynchrone dédiée est facultative et doit s’intégrer aux transferts entre familles de files de l’hôte si nécessaire. Attendez la fin du travail en cours avant de libérer les descripteurs ou ressources. Libérez les pipelines et décompresseurs, appelez destroyAsset , destroyCompressedImage et destroyBuffer pour les allocations concernées, puis arrêtez le runtime avant de détruire le périphérique emprunté. Les en-têtes publics et tests/vulkan/ proposent des séquences d’appels concrètes.",
+      "headings": [
+        {
+          "id": "device",
+          "text": "Propriété du périphérique et capacités",
+          "level": 2
+        },
+        {
+          "id": "mode-a",
+          "text": "Téléversement et mode A",
+          "level": 2
+        },
+        {
+          "id": "tiles",
+          "text": "Reconstruction par tuiles ou texture entière",
+          "level": 2
+        },
+        {
+          "id": "lifetime",
+          "text": "Durée de vie et synchronisation",
+          "level": 2
+        }
+      ],
+      "anchors": [],
+      "searchSections": [
+        {
+          "anchor": "device",
+          "start": 41,
+          "end": 1114
+        },
+        {
+          "anchor": "mode-a",
+          "start": 1141,
+          "end": 1836
+        },
+        {
+          "anchor": "tiles",
+          "start": 1884,
+          "end": 2914
+        },
+        {
+          "anchor": "lifetime",
+          "start": 2949,
+          "end": 3598
+        }
+      ],
+      "languages": [],
+      "code": "",
+      "assets": [],
+      "links": [],
+      "revision": "a865a0ad5079"
+    }
+  ]
+}
