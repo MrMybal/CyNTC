@@ -149,6 +149,145 @@ void appendAligned(std::vector<uint8_t>& dst, const void* src, size_t size) {
     }
 }
 
+// =============================================================================
+// Clean-room MIT fast bytewise LZ77 block codec (LZ4-style token format)
+// Token byte: high nibble = literal length (0..14, 15 = extended),
+//             low  nibble = match length - 4 (0..14, 15 = extended)
+// Followed by: [lit_ext...] [literals...] [uint16_le match_offset (1..65535)] [match_ext...]
+// =============================================================================
+void writeExtLen(std::vector<uint8_t>& out, size_t extra) {
+    while (extra >= 255u) {
+        out.push_back(255u);
+        extra -= 255u;
+    }
+    out.push_back(static_cast<uint8_t>(extra));
+}
+
+bool compressChunkLzMit(const uint8_t* src, size_t src_size, std::vector<uint8_t>& out) {
+    out.clear();
+    if (src_size < 32u) return false;
+    out.reserve(src_size);
+
+    constexpr uint32_t kHashBits = 14u;
+    constexpr uint32_t kHashSize = 1u << kHashBits;
+    std::vector<uint32_t> hash_table(kHashSize, UINT32_MAX);
+
+    auto hash4 = [&](size_t pos) -> uint32_t {
+        uint32_t v = 0;
+        std::memcpy(&v, src + pos, 4u);
+        return (v * 2654435761u) >> (32u - kHashBits);
+    };
+
+    size_t anchor = 0;
+    size_t ip = 0;
+    const size_t match_limit = (src_size > 12u) ? (src_size - 12u) : 0u;
+
+    while (ip < match_limit) {
+        const uint32_t h = hash4(ip);
+        const uint32_t ref_u32 = hash_table[h];
+        hash_table[h] = static_cast<uint32_t>(ip);
+
+        if (ref_u32 != UINT32_MAX) {
+            const size_t ref = static_cast<size_t>(ref_u32);
+            const size_t dist = ip - ref;
+            if (dist >= 1u && dist <= 65535u && std::memcmp(src + ref, src + ip, 4u) == 0) {
+                size_t mlen = 4u;
+                while (ip + mlen < src_size && src[ref + mlen] == src[ip + mlen]) {
+                    ++mlen;
+                }
+
+                const size_t lit_len = ip - anchor;
+                const size_t m_code = mlen - 4u;
+                const uint8_t tok = static_cast<uint8_t>(
+                    (std::min<size_t>(lit_len, 15u) << 4u) | std::min<size_t>(m_code, 15u));
+                out.push_back(tok);
+                if (lit_len >= 15u) writeExtLen(out, lit_len - 15u);
+                if (lit_len > 0u) out.insert(out.end(), src + anchor, src + ip);
+
+                out.push_back(static_cast<uint8_t>(dist & 0xFFu));
+                out.push_back(static_cast<uint8_t>((dist >> 8u) & 0xFFu));
+                if (m_code >= 15u) writeExtLen(out, m_code - 15u);
+
+                ip += mlen;
+                anchor = ip;
+                if (out.size() >= src_size) {
+                    return false;
+                }
+                continue;
+            }
+        }
+        ++ip;
+    }
+
+    // Trailing literals (no match following)
+    const size_t rem = src_size - anchor;
+    const uint8_t tok = static_cast<uint8_t>(std::min<size_t>(rem, 15u) << 4u);
+    out.push_back(tok);
+    if (rem >= 15u) writeExtLen(out, rem - 15u);
+    if (rem > 0u) out.insert(out.end(), src + anchor, src + src_size);
+
+    return out.size() < src_size;
+}
+
+bool decompressChunkLzMit(
+    const uint8_t* src,
+    size_t src_size,
+    size_t expected_uncompressed,
+    std::vector<uint8_t>& dst) {
+    dst.clear();
+    dst.reserve(expected_uncompressed);
+
+    size_t ip = 0;
+    while (ip < src_size) {
+        const uint8_t tok = src[ip++];
+        size_t lit_len = tok >> 4u;
+        if (lit_len == 15u) {
+            uint8_t b = 0;
+            do {
+                if (ip >= src_size) return false;
+                b = src[ip++];
+                lit_len += b;
+            } while (b == 255u);
+        }
+        if (ip + lit_len > src_size || dst.size() + lit_len > expected_uncompressed) {
+            return false;
+        }
+        if (lit_len > 0u) {
+            dst.insert(dst.end(), src + ip, src + ip + lit_len);
+            ip += lit_len;
+        }
+        if (ip == src_size) {
+            break;
+        }
+        if (ip + 2u > src_size) {
+            return false;
+        }
+        const size_t dist = static_cast<size_t>(src[ip]) | (static_cast<size_t>(src[ip + 1u]) << 8u);
+        ip += 2u;
+        if (dist == 0u || dist > dst.size()) {
+            return false;
+        }
+
+        size_t mlen = (tok & 0x0Fu) + 4u;
+        if ((tok & 0x0Fu) == 15u) {
+            uint8_t b = 0;
+            do {
+                if (ip >= src_size) return false;
+                b = src[ip++];
+                mlen += b;
+            } while (b == 255u);
+        }
+        if (dst.size() + mlen > expected_uncompressed) {
+            return false;
+        }
+        const size_t copy_start = dst.size() - dist;
+        for (size_t i = 0; i < mlen; ++i) {
+            dst.push_back(dst[copy_start + i]);
+        }
+    }
+    return dst.size() == expected_uncompressed;
+}
+
 } // namespace
 
 IoResult serializeAsset(const CntcAsset& asset, std::vector<uint8_t>& out_bytes) {
@@ -223,16 +362,27 @@ IoResult serializeAsset(const CntcAsset& asset, std::vector<uint8_t>& out_bytes)
     hdr.chunk_table_offset = sizeof(CntcFileHeader);
     hdr.header_crc32 = 0;
 
+    const bool try_compress = (hdr.flags & kFileFlagCompressedChunks) != 0u;
     std::vector<CntcChunkEntry> table(chunks.size());
+    std::vector<std::vector<uint8_t>> stored_payloads(chunks.size());
     uint64_t cursor = alignUp64(hdr.chunk_table_offset + table.size() * sizeof(CntcChunkEntry), kSectionAlign);
     for (size_t i = 0; i < chunks.size(); ++i) {
         cursor = alignUp64(cursor, kSectionAlign);
         table[i].fourcc = chunks[i].fourcc;
-        table[i].flags = chunks[i].flags;
+        table[i].flags = chunks[i].flags & ~kChunkFlagCompressed;
         table[i].offset = cursor;
-        table[i].compressed_size = chunks[i].data.size();
         table[i].uncompressed_size = chunks[i].data.size();
-        cursor += chunks[i].data.size();
+
+        std::vector<uint8_t> comp;
+        if (try_compress && compressChunkLzMit(chunks[i].data.data(), chunks[i].data.size(), comp)) {
+            table[i].flags |= kChunkFlagCompressed;
+            table[i].compressed_size = comp.size();
+            stored_payloads[i] = std::move(comp);
+        } else {
+            table[i].compressed_size = chunks[i].data.size();
+            stored_payloads[i] = std::move(chunks[i].data);
+        }
+        cursor += table[i].compressed_size;
     }
     hdr.total_file_size = alignUp64(cursor, kSectionAlign);
 
@@ -245,8 +395,8 @@ IoResult serializeAsset(const CntcAsset& asset, std::vector<uint8_t>& out_bytes)
     std::memcpy(out_bytes.data(), &hdr, sizeof(hdr));
     std::memcpy(out_bytes.data() + hdr.chunk_table_offset, table.data(), table.size() * sizeof(CntcChunkEntry));
     for (size_t i = 0; i < chunks.size(); ++i) {
-        if (!chunks[i].data.empty()) {
-            std::memcpy(out_bytes.data() + table[i].offset, chunks[i].data.data(), chunks[i].data.size());
+        if (!stored_payloads[i].empty()) {
+            std::memcpy(out_bytes.data() + table[i].offset, stored_payloads[i].data(), stored_payloads[i].size());
         }
     }
     return {true, {}};
@@ -290,12 +440,21 @@ IoResult deserializeAsset(const uint8_t* data, size_t size, CntcAsset& out_asset
     asset.header = hdr;
 
     bool has_meta = false, has_grid = false, has_mlpt = false, has_latn = false;
+    std::vector<uint8_t> decomp_buf;
     for (const auto& entry : table) {
         if (entry.offset + entry.compressed_size > size) {
             return {false, "Chunk data out of bounds"};
         }
         const uint8_t* cptr = data + entry.offset;
-        const size_t csize = static_cast<size_t>(entry.compressed_size);
+        size_t csize = static_cast<size_t>(entry.compressed_size);
+
+        if ((entry.flags & kChunkFlagCompressed) != 0u) {
+            if (!decompressChunkLzMit(cptr, csize, static_cast<size_t>(entry.uncompressed_size), decomp_buf)) {
+                return {false, "Failed to decompress CNTC LZ77 chunk"};
+            }
+            cptr = decomp_buf.data();
+            csize = decomp_buf.size();
+        }
 
         if (entry.fourcc == kChunkMeta) {
             if (csize != static_cast<size_t>(hdr.num_textures) * sizeof(CntcTextureDesc)) {

@@ -14,23 +14,34 @@ jobs:
         os: [ ubuntu-24.04, windows-2022 ]
     steps:
       - uses: actions/checkout@v4
+        with:
+          path: CyNTC
+
+      - uses: actions/checkout@v4
+        with:
+          repository: MrMybal/CyNNL
+          path: CyNNL
 
       - name: Set up MSVC
         if: runner.os == 'Windows'
         uses: ilammy/msvc-dev-cmd@v1
 
       - name: Configure (CPU-only, zero Vulkan)
+        working-directory: CyNTC
         run: >
           cmake -B build-cpu -G Ninja
           -DCMAKE_BUILD_TYPE=Release
+          -DCYNNL_DIR=../CyNNL
           -DCYNTC_ENABLE_VULKAN=OFF
           -DCYNTC_BUILD_TESTS=ON
           -DCYNTC_BUILD_CLI=ON
 
       - name: Build
+        working-directory: CyNTC
         run: cmake --build build-cpu --parallel
 
       - name: Run cyntc-tests-cpu
+        working-directory: CyNTC
         run: ctest --test-dir build-cpu --output-on-failure
 
   vulkan-lavapipe:
@@ -38,6 +49,13 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+        with:
+          path: CyNTC
+
+      - uses: actions/checkout@v4
+        with:
+          repository: MrMybal/CyNNL
+          path: CyNNL
 
       - name: Install Ninja & Mesa Vulkan Lavapipe
         run: |
@@ -45,18 +63,22 @@ jobs:
           sudo apt-get install -y ninja-build libvulkan1 mesa-vulkan-drivers
 
       - name: Configure (Vulkan + Slang auto-fetch)
+        working-directory: CyNTC
         run: >
           cmake -B build-vk -G Ninja
           -DCMAKE_BUILD_TYPE=Release
+          -DCYNNL_DIR=../CyNNL
           -DCYNTC_ENABLE_VULKAN=ON
           -DCYNTC_FETCH_SLANG=ON
           -DCYNTC_BUILD_TESTS=ON
           -DCYNTC_BUILD_BENCH=ON
 
       - name: Build (C++20 + slangc SPIR-V)
+        working-directory: CyNTC
         run: cmake --build build-vk --parallel
 
       - name: Run cyntc-tests-cpu & cyntc-tests-vulkan (Lavapipe)
+        working-directory: CyNTC
         run: |
           icd=$(find /usr/share/vulkan/icd.d -maxdepth 1 -name 'lvp_icd*.json' -print -quit)
           if [ -z "$icd" ]; then

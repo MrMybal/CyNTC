@@ -4,6 +4,7 @@
 
 module cyntc_train_step;
 
+import cynnl;
 import cyntc_types;
 import cyntc_grid;
 
@@ -61,25 +62,35 @@ ConstantBuffer<TrainPushConstants> pc;
 [[vk::binding(3, 0)]] StructuredBuffer<float>              gChannelWeights;
 [[vk::binding(4, 0)]] StructuredBuffer<float>              gLatentParams;   // FP32 master latents
 [[vk::binding(5, 0)]] StructuredBuffer<float>              gMlpParams;      // FP32 master weights + biases
-[[vk::binding(6, 0)]] RWStructuredBuffer<uint>             gLatentGradsU32; // float bits for universal CAS atomicAdd
-[[vk::binding(7, 0)]] RWStructuredBuffer<uint>             gMlpGradsU32;    // float bits for universal CAS atomicAdd
-[[vk::binding(8, 0)]] RWStructuredBuffer<uint>             gLossAccumU32;   // [0] = loss sum (float bits)
+#ifdef CYNTC_USE_HW_FLOAT_ATOMIC
+[[vk::binding(6, 0)]] RWStructuredBuffer<float>            gLatentGradsF32; // Hardware VK_EXT_shader_atomic_float
+[[vk::binding(7, 0)]] RWStructuredBuffer<float>            gMlpGradsF32;
+[[vk::binding(8, 0)]] RWStructuredBuffer<float>            gLossAccumF32;
 
-// Universal Vulkan 1.3 float atomic add via InterlockedCompareExchange (works on all GPUs + Lavapipe)
-void atomicAddFloat(RWStructuredBuffer<uint> buf, uint idx, float val) {
-    if (val == 0.0) return;
-    uint expected = buf[idx];
-    for (;;) {
-        float nextVal = asfloat(expected) + val;
-        uint desired = asuint(nextVal);
-        uint prev = 0;
-        InterlockedCompareExchange(buf[idx], expected, desired, prev);
-        if (prev == expected) {
-            break;
-        }
-        expected = prev;
-    }
+void atomicAddGradLatent(uint idx, float val) {
+    if (val != 0.0) InterlockedAdd(gLatentGradsF32[idx], val);
 }
+void atomicAddGradMlp(uint idx, float val) {
+    if (val != 0.0) InterlockedAdd(gMlpGradsF32[idx], val);
+}
+void atomicAddLoss(float val) {
+    if (val != 0.0) InterlockedAdd(gLossAccumF32[0u], val);
+}
+#else
+[[vk::binding(6, 0)]] RWStructuredBuffer<uint>             gLatentGradsU32; // CyNNL CAS fallback
+[[vk::binding(7, 0)]] RWStructuredBuffer<uint>             gMlpGradsU32;
+[[vk::binding(8, 0)]] RWStructuredBuffer<uint>             gLossAccumU32;
+
+void atomicAddGradLatent(uint idx, float val) {
+    cynnlAtomicAddFloat(gLatentGradsU32, idx, val);
+}
+void atomicAddGradMlp(uint idx, float val) {
+    cynnlAtomicAddFloat(gMlpGradsU32, idx, val);
+}
+void atomicAddLoss(float val) {
+    cynnlAtomicAddFloat(gLossAccumU32, 0u, val);
+}
+#endif
 
 // Differentiable per-channel weighted MSE loss term (differentiated via Slang bwd_diff)
 [Differentiable]
@@ -166,10 +177,10 @@ void scatterGridGrads(
             pc.qat_enabled, pc.latent_quant_scale,
             g);
 
-        atomicAddFloat(gLatentGradsU32, base00 + c, dp00.d);
-        atomicAddFloat(gLatentGradsU32, base10 + c, dp10.d);
-        atomicAddFloat(gLatentGradsU32, base01 + c, dp01.d);
-        atomicAddFloat(gLatentGradsU32, base11 + c, dp11.d);
+        atomicAddGradLatent(base00 + c, dp00.d);
+        atomicAddGradLatent(base10 + c, dp10.d);
+        atomicAddGradLatent(base01 + c, dp01.d);
+        atomicAddGradLatent(base11 + c, dp11.d);
     }
 }
 
@@ -331,7 +342,7 @@ public void mainTrainStep(
         for (uint p = 0; p < 32u; ++p) {
             sumL += sLoss[p];
         }
-        atomicAddFloat(gLossAccumU32, 0u, sumL);
+        atomicAddLoss(sumL);
     }
 
     // Backward pass through MLP layers (reverse order) with warp-level shared reduction
@@ -364,14 +375,14 @@ public void mainTrainStep(
             for (uint p = 0; p < 32u; ++p) {
                 gb += sGrad[p][o];
             }
-            atomicAddFloat(gMlpGradsU32, lo.b_offset + o, gb);
+            atomicAddGradMlp(lo.b_offset + o, gb);
 
             for (uint k = 0; k < lo.in_dim; ++k) {
                 float gw = 0.0;
                 for (uint p = 0; p < 32u; ++p) {
                     gw += sGrad[p][o] * sAct[p][k];
                 }
-                atomicAddFloat(gMlpGradsU32, lo.w_offset + o * lo.in_dim + k, gw);
+                atomicAddGradMlp(lo.w_offset + o * lo.in_dim + k, gw);
             }
         }
         GroupMemoryBarrierWithGroupSync();

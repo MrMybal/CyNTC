@@ -70,6 +70,9 @@ void packTrainedAsset(
     out_asset.header.num_textures = static_cast<uint16_t>(prep.texture_descs.size());
     out_asset.header.num_mips = static_cast<uint16_t>(prep.num_mips);
     out_asset.header.num_mlps = 1;
+    if (prep.config.compress_chunks) {
+        out_asset.header.flags |= kFileFlagCompressedChunks;
+    }
     out_asset.textures = prep.texture_descs;
 
     out_asset.grid_header.mlp_id = prep.config.mlp_id;

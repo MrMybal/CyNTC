@@ -37,11 +37,17 @@ inline constexpr uint32_t kChunkBch7 = makeFourCC('B', 'C', 'H', '7'); // Phase 
 inline constexpr uint32_t kChunkAsth = makeFourCC('A', 'S', 'T', 'H'); // Phase 3 optional ASTC hints
 
 enum FileFlags : uint32_t {
-    kFileFlagNone          = 0,
-    kFileFlagHasMipmaps    = 1u << 0,
-    kFileFlagSharedMlpBank = 1u << 1,
-    kFileFlagHasBc7Hints   = 1u << 2,
-    kFileFlagHasAstcHints  = 1u << 3,
+    kFileFlagNone             = 0,
+    kFileFlagHasMipmaps       = 1u << 0,
+    kFileFlagSharedMlpBank    = 1u << 1,
+    kFileFlagHasBc7Hints      = 1u << 2,
+    kFileFlagHasAstcHints     = 1u << 3,
+    kFileFlagCompressedChunks = 1u << 4, // Per-chunk MIT LZ77 lossless disk compression
+};
+
+enum ChunkFlags : uint32_t {
+    kChunkFlagNone       = 0,
+    kChunkFlagCompressed = 1u << 0, // Chunk payload is compressed with CyNTC MIT LZ77 codec
 };
 
 enum class ColorSpace : uint8_t {

@@ -5,6 +5,7 @@
 #include "mode_a_coopvec_spv.hpp"
 
 #include <array>
+#include <vector>
 
 namespace cyntc::runtime {
 
@@ -15,7 +16,12 @@ struct ModeAPushConstants {
     uint32_t out_height;
     uint32_t mip_level;
     uint32_t output_stride_floats;
+    uint32_t use_optimal_layout;
+    uint32_t pad0;
+    uint32_t pad1;
+    uint32_t pad2;
 };
+static_assert(sizeof(ModeAPushConstants) == 32);
 
 } // namespace
 
@@ -59,7 +65,8 @@ bool ModeAPipeline::init(const VulkanRuntime& runtime, std::string* out_error) {
         return vk.vkCreatePipelineLayout(dev, &plci, nullptr, &out_pl) == VK_SUCCESS;
     };
 
-    if (!makeLayout(7, dsl_, pipe_layout_)) {
+    // CyNNL inline FP16/DP4a Mode A uses 10 bindings (0..9)
+    if (!makeLayout(10, dsl_, pipe_layout_)) {
         if (out_error) *out_error = "Failed to create ModeA layout";
         shutdown();
         return false;
@@ -95,14 +102,15 @@ bool ModeAPipeline::init(const VulkanRuntime& runtime, std::string* out_error) {
     }
 
     if (rt_->capabilities().supports_coop_vector) {
-        if (makeLayout(9, dsl_coopvec_, pipe_layout_coopvec_)) {
+        // CyNNL CoopVec Mode A uses 8 bindings (0..7)
+        if (makeLayout(8, dsl_coopvec_, pipe_layout_coopvec_)) {
             pipe_coopvec_ = createPipe(cyntc::shaders::getModeACoopvecSpv(), "mainModeACoopVec", pipe_layout_coopvec_);
         }
     }
 
     std::array<VkDescriptorPoolSize, 2> pool_sizes{{
         {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 128},
-        {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 128 * 8},
+        {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 128 * 10},
     }};
     VkDescriptorPoolCreateInfo dpci{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
     dpci.flags = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT;
@@ -178,19 +186,21 @@ VkDescriptorSet ModeAPipeline::allocateAndUpdateSet(const GpuAsset& asset, VkBuf
     }
 
     if (use_cv) {
-        VkDescriptorBufferInfo infos[9] = {
+        VkBuffer weight_buf = (asset.coopvec_optimal_layout && asset.coopvec_opt_weights_ssbo.buffer != VK_NULL_HANDLE)
+            ? asset.coopvec_opt_weights_ssbo.buffer
+            : asset.fp16_weights_ssbo.buffer;
+        VkDescriptorBufferInfo infos[8] = {
             {asset.asset_info_ubo.buffer, 0, VK_WHOLE_SIZE},
             {asset.mip_grids_ssbo.buffer, 0, VK_WHOLE_SIZE},
-            {asset.mlp_headers_ssbo.buffer, 0, VK_WHOLE_SIZE},
-            {asset.fp16_layers_ssbo.buffer, 0, VK_WHOLE_SIZE},
+            {asset.coop_layers_ssbo.buffer, 0, VK_WHOLE_SIZE},
+            {weight_buf, 0, VK_WHOLE_SIZE},
             {asset.latent_ssbo.buffer, 0, VK_WHOLE_SIZE},
             {asset.channel_norms_ssbo.buffer, 0, VK_WHOLE_SIZE},
             {output_ssbo, 0, VK_WHOLE_SIZE},
-            {asset.fp16_weights_ssbo.buffer, 0, VK_WHOLE_SIZE},
             {asset.fp16_biases_ssbo.buffer, 0, VK_WHOLE_SIZE},
         };
-        VkWriteDescriptorSet writes[9]{};
-        for (uint32_t i = 0; i < 9; ++i) {
+        VkWriteDescriptorSet writes[8]{};
+        for (uint32_t i = 0; i < 8; ++i) {
             writes[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
             writes[i].dstSet = ds;
             writes[i].dstBinding = i;
@@ -198,19 +208,22 @@ VkDescriptorSet ModeAPipeline::allocateAndUpdateSet(const GpuAsset& asset, VkBuf
             writes[i].descriptorType = (i == 0) ? VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER : VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
             writes[i].pBufferInfo = &infos[i];
         }
-        vk.vkUpdateDescriptorSets(dev, 9, writes, 0, nullptr);
+        vk.vkUpdateDescriptorSets(dev, 8, writes, 0, nullptr);
     } else {
-        VkDescriptorBufferInfo infos[7] = {
+        VkDescriptorBufferInfo infos[10] = {
             {asset.asset_info_ubo.buffer, 0, VK_WHOLE_SIZE},
             {asset.mip_grids_ssbo.buffer, 0, VK_WHOLE_SIZE},
-            {asset.mlp_headers_ssbo.buffer, 0, VK_WHOLE_SIZE},
-            {asset.mlp_payload_ssbo.buffer, 0, VK_WHOLE_SIZE},
+            {asset.cynnl_layers_ssbo.buffer, 0, VK_WHOLE_SIZE},
+            {asset.cynnl_fp16_params_ssbo.buffer, 0, VK_WHOLE_SIZE},
             {asset.latent_ssbo.buffer, 0, VK_WHOLE_SIZE},
             {asset.channel_norms_ssbo.buffer, 0, VK_WHOLE_SIZE},
             {output_ssbo, 0, VK_WHOLE_SIZE},
+            {asset.cynnl_int8_weights_ssbo.buffer, 0, VK_WHOLE_SIZE},
+            {asset.cynnl_int8_scales_ssbo.buffer, 0, VK_WHOLE_SIZE},
+            {asset.cynnl_float_params_ssbo.buffer, 0, VK_WHOLE_SIZE},
         };
-        VkWriteDescriptorSet writes[7]{};
-        for (uint32_t i = 0; i < 7; ++i) {
+        VkWriteDescriptorSet writes[10]{};
+        for (uint32_t i = 0; i < 10; ++i) {
             writes[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
             writes[i].dstSet = ds;
             writes[i].dstBinding = i;
@@ -218,7 +231,7 @@ VkDescriptorSet ModeAPipeline::allocateAndUpdateSet(const GpuAsset& asset, VkBuf
             writes[i].descriptorType = (i == 0) ? VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER : VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
             writes[i].pBufferInfo = &infos[i];
         }
-        vk.vkUpdateDescriptorSets(dev, 7, writes, 0, nullptr);
+        vk.vkUpdateDescriptorSets(dev, 10, writes, 0, nullptr);
     }
     return ds;
 }
@@ -237,9 +250,11 @@ void ModeAPipeline::cmdDispatch(
     const ModeABackend b = resolveBackend(params.backend);
     VkPipeline pipe = pipe_fp16_;
     VkPipelineLayout pl = pipe_layout_;
+    uint32_t use_opt = 0u;
     if (b == ModeABackend::CoopVec && pipe_coopvec_) {
         pipe = pipe_coopvec_;
         pl = pipe_layout_coopvec_;
+        use_opt = (params.use_optimal_layout && rt_->capabilities().supports_coop_vec_optimal_layout) ? 1u : 0u;
     } else if (b == ModeABackend::Dp4a && pipe_dp4a_) {
         pipe = pipe_dp4a_;
     }
@@ -249,6 +264,7 @@ void ModeAPipeline::cmdDispatch(
     pc.out_height = params.out_height;
     pc.mip_level = params.mip_level;
     pc.output_stride_floats = params.output_stride_floats;
+    pc.use_optimal_layout = use_opt;
 
     vk.vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipe);
     vk.vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pl, 0, 1, &set, 0, nullptr);

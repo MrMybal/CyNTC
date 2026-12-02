@@ -16,9 +16,10 @@ enum class EncodeBackend : uint8_t {
 };
 
 enum class QualityPreset : uint8_t {
-    Fast     = 0, // Quick preview / CI tests
-    Balanced = 1, // Default production trade-off
-    High     = 2, // Maximum PSNR / longer training
+    Fast         = 0, // Quick preview / CI tests
+    Balanced     = 1, // Default production trade-off
+    High         = 2, // Maximum PSNR / longer training
+    Compact      = 3, // GameBalanced: 37-40 dB at 5x-10x ratio vs BC7/ASTC 4x4 on 2K/4K + lossless disk compression
 };
 
 struct InputTextureSpec {
@@ -49,6 +50,7 @@ struct EncodeConfig {
     bool generate_mipmaps = true;
     uint32_t max_mips = 1;            // 1 = mip 0 only; 0 = full mip chain down to 4x4
     bool generate_bc7_hints = false;  // Optional BCH7 chunk (1 byte/4x4 block) to accelerate GPU BC7 encoding
+    bool compress_chunks = false;     // Optional clean-room MIT LZ77 lossless disk compression (auto-on in Compact preset)
 
     uint32_t num_steps = 0;           // 0 = derived from preset
     uint32_t batch_size = 0;          // 0 = derived from backend & preset

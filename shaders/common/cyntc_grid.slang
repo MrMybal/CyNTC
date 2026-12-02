@@ -13,31 +13,37 @@ public void cyntcComputePositionalEncoding(
     uint dst_offset,
     inout float out_vec[CYNTC_MAX_HIDDEN_DIM])
 {
+    // Strictly sub-Nyquist multi-scale triangle waves (periods 4..16 px for scale_log2>=2):
+    // zero aliasing at native pixel centers AND smooth interpolation on arbitrary sub-pixel UVs / dynamic upscale!
     float lod_s = 2.0 * lod_norm - 1.0;
     if (pos_dims >= 8) {
-        out_vec[dst_offset + 0] = triSigned(fx);
-        out_vec[dst_offset + 1] = triSigned(fx + 0.25);
-        out_vec[dst_offset + 2] = triSigned(fy);
-        out_vec[dst_offset + 3] = triSigned(fy + 0.25);
         if (pos_dims == 8) {
-            out_vec[dst_offset + 4] = triSigned(fx * 2.0);
-            out_vec[dst_offset + 5] = triSigned(fy * 2.0);
+            out_vec[dst_offset + 0] = triSigned(fx * 0.5);
+            out_vec[dst_offset + 1] = triSigned(fx * 0.5 + 0.25);
+            out_vec[dst_offset + 2] = triSigned(fy * 0.5);
+            out_vec[dst_offset + 3] = triSigned(fy * 0.5 + 0.25);
+            out_vec[dst_offset + 4] = triSigned(fx);
+            out_vec[dst_offset + 5] = triSigned(fy);
             out_vec[dst_offset + 6] = lod_s;
             out_vec[dst_offset + 7] = lod_s * lod_s * 2.0 - 1.0;
             return;
         }
-        out_vec[dst_offset + 4] = triSigned(fx * 2.0);
-        out_vec[dst_offset + 5] = triSigned(fx * 2.0 + 0.25);
-        out_vec[dst_offset + 6] = triSigned(fy * 2.0);
-        out_vec[dst_offset + 7] = triSigned(fy * 2.0 + 0.25);
+        out_vec[dst_offset + 0] = triSigned(fx * 0.25);
+        out_vec[dst_offset + 1] = triSigned(fx * 0.25 + 0.25);
+        out_vec[dst_offset + 2] = triSigned(fy * 0.25);
+        out_vec[dst_offset + 3] = triSigned(fy * 0.25 + 0.25);
+        out_vec[dst_offset + 4] = triSigned(fx * 0.5);
+        out_vec[dst_offset + 5] = triSigned(fx * 0.5 + 0.25);
+        out_vec[dst_offset + 6] = triSigned(fy * 0.5);
+        out_vec[dst_offset + 7] = triSigned(fy * 0.5 + 0.25);
     }
     if (pos_dims >= 16) {
-        out_vec[dst_offset + 8]  = triSigned(fx * 4.0);
-        out_vec[dst_offset + 9]  = triSigned(fx * 4.0 + 0.25);
-        out_vec[dst_offset + 10] = triSigned(fy * 4.0);
-        out_vec[dst_offset + 11] = triSigned(fy * 4.0 + 0.25);
-        out_vec[dst_offset + 12] = triSigned(fx + fy);
-        out_vec[dst_offset + 13] = triSigned(fx - fy);
+        out_vec[dst_offset + 8]  = triSigned(fx);
+        out_vec[dst_offset + 9]  = triSigned(fx + 0.25);
+        out_vec[dst_offset + 10] = triSigned(fy);
+        out_vec[dst_offset + 11] = triSigned(fy + 0.25);
+        out_vec[dst_offset + 12] = triSigned((fx + fy) * 0.5);
+        out_vec[dst_offset + 13] = triSigned((fx - fy) * 0.5);
         out_vec[dst_offset + 14] = lod_s;
         out_vec[dst_offset + 15] = lod_s * lod_s * 2.0 - 1.0;
     }

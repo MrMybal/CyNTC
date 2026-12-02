@@ -298,3 +298,246 @@ TEST_CASE("Phase 3: GPU Shared-MLP Cluster Mode (3 materials sharing mlp_id=99)"
         CHECK(crep.asset_reports[i].mip0_metrics_fp32.psnr_db > 30.0);
     }
 }
+
+TEST_CASE("Step 2: Fused 1-pass Multi-Output PBR (Albedo BC7 + Normal BC5 + ORM BC1) vs 3 separate passes") {
+    cyntc::test::VkTestContext ctx;
+    std::string err;
+    REQUIRE_MESSAGE(ctx.init(&err), err);
+
+    const uint32_t W = 128, H = 128;
+    cyntc::FloatImage albedo{W, H, 4, std::vector<float>(W * H * 4)};
+    cyntc::FloatImage normal{W, H, 2, std::vector<float>(W * H * 2)};
+    cyntc::FloatImage orm{W, H, 3, std::vector<float>(W * H * 3)};
+
+    for (uint32_t y = 0; y < H; ++y) {
+        for (uint32_t x = 0; x < W; ++x) {
+            const float u = (static_cast<float>(x) + 0.5f) / static_cast<float>(W);
+            const float v = (static_cast<float>(y) + 0.5f) / static_cast<float>(H);
+            const size_t p = static_cast<size_t>(y) * W + x;
+            albedo.pixels[p * 4 + 0] = 0.25f + 0.65f * (0.5f + 0.5f * std::sin(8.0f * u + 4.0f * v));
+            albedo.pixels[p * 4 + 1] = 0.20f + 0.70f * (0.5f + 0.5f * std::cos(10.0f * v));
+            albedo.pixels[p * 4 + 2] = 0.30f + 0.55f * (0.5f * u + 0.5f * v);
+            albedo.pixels[p * 4 + 3] = 1.0f;
+            normal.pixels[p * 2 + 0] = 0.5f + 0.35f * std::sin(12.0f * u);
+            normal.pixels[p * 2 + 1] = 0.5f + 0.35f * std::cos(12.0f * v);
+            orm.pixels[p * 3 + 0] = 0.75f + 0.20f * std::cos(6.0f * u * v);
+            orm.pixels[p * 3 + 1] = 0.25f + 0.60f * u;
+            orm.pixels[p * 3 + 2] = 0.10f + 0.70f * v;
+        }
+    }
+
+    cyntc::EncodeConfig cfg{};
+    cfg.backend = cyntc::EncodeBackend::Gpu;
+    cfg.profile = cyntc::MlpProfile::Standard64;
+    cfg.max_mips = 1;
+    cfg.num_steps = 500;
+    cfg.batch_size = 4096;
+    cfg.textures = {
+        {"albedo", {}, 4, cyntc::ColorSpace::Linear, cyntc::DesktopFormat::BC7, cyntc::ArmFormat::ASTC_4x4},
+        {"normal", {}, 2, cyntc::ColorSpace::NormalXY, cyntc::DesktopFormat::BC5, cyntc::ArmFormat::ASTC_4x4},
+        {"orm",    {}, 3, cyntc::ColorSpace::Linear, cyntc::DesktopFormat::BC1, cyntc::ArmFormat::ASTC_4x4},
+    };
+
+    cyntc::CntcAsset asset{};
+    const auto rep = cyntc::encodeTextures(cfg, {albedo, normal, orm}, asset);
+    REQUIRE_MESSAGE(rep.ok, rep.error);
+
+    cyntc::runtime::GpuAsset gpu_asset{};
+    REQUIRE(ctx.runtime.uploadAsset(asset, ctx.compute_queue, ctx.command_pool, gpu_asset, true, &err));
+
+    cyntc::runtime::TileDecompressor decomp;
+    REQUIRE_MESSAGE(decomp.init(ctx.runtime, &err), err);
+
+    const uint32_t bx = W / 4u, by = H / 4u;
+
+    // 1) Fused 1-pass multi-output dispatch (Albedo BC7 + Normal BC5 + ORM BC1)
+    cyntc::runtime::TileMultiOutputParams mp{};
+    mp.tile_blocks_x = bx;
+    mp.tile_blocks_y = by;
+    mp.outputs.resize(3);
+    mp.outputs[0].texture_index = 0;
+    mp.outputs[1].texture_index = 1;
+    mp.outputs[2].texture_index = 2;
+
+    std::vector<std::vector<uint8_t>> fused_blocks;
+    double us_fused = 0.0;
+    REQUIRE_MESSAGE(decomp.decompressMultiMipToBlockBuffers(
+        gpu_asset, mp, ctx.async_compute_queue, ctx.async_command_pool, fused_blocks, &us_fused, &err), err);
+    REQUIRE(fused_blocks.size() == 3);
+
+    // 2) Reference 3 separate passes
+    std::vector<std::vector<uint8_t>> sep_blocks(3);
+    double us_sep_total = 0.0;
+    for (uint32_t i = 0; i < 3; ++i) {
+        cyntc::runtime::TileDecompressParams tp{};
+        tp.texture_index = i;
+        tp.tile_blocks_x = bx;
+        tp.tile_blocks_y = by;
+        double us_i = 0.0;
+        REQUIRE_MESSAGE(decomp.decompressMipToBlockBuffer(
+            gpu_asset, tp, ctx.async_compute_queue, ctx.async_command_pool, sep_blocks[i], &us_i, &err), err);
+        us_sep_total += us_i;
+    }
+
+    // Exact bit-for-bit equality between 1-pass fused and 3 separate passes!
+    CHECK(fused_blocks[0] == sep_blocks[0]);
+    CHECK(fused_blocks[1] == sep_blocks[1]);
+    CHECK(fused_blocks[2] == sep_blocks[2]);
+
+    // Decode all 3 outputs on CPU reference decoders and verify visual quality vs originals
+    auto decodeBc7 = [&](const std::vector<uint8_t>& blk) {
+        std::vector<float> out(W * H * 4, 0.0f);
+        uint8_t rgba[64]{};
+        for (uint32_t gy = 0; gy < by; ++gy)
+            for (uint32_t gx = 0; gx < bx; ++gx) {
+                cyntc::ref::decodeBc7Block(blk.data() + (gy * bx + gx) * 16u, rgba);
+                for (uint32_t dy = 0; dy < 4; ++dy)
+                    for (uint32_t dx = 0; dx < 4; ++dx)
+                        for (uint32_t c = 0; c < 4; ++c)
+                            out[((gy * 4 + dy) * W + (gx * 4 + dx)) * 4 + c] = rgba[(dy * 4 + dx) * 4 + c] / 255.0f;
+            }
+        return out;
+    };
+    auto decodeBc5 = [&](const std::vector<uint8_t>& blk) {
+        std::vector<float> out(W * H * 2, 0.0f);
+        uint8_t rg[32]{};
+        for (uint32_t gy = 0; gy < by; ++gy)
+            for (uint32_t gx = 0; gx < bx; ++gx) {
+                cyntc::ref::decodeBc5Block(blk.data() + (gy * bx + gx) * 16u, rg);
+                for (uint32_t dy = 0; dy < 4; ++dy)
+                    for (uint32_t dx = 0; dx < 4; ++dx)
+                        for (uint32_t c = 0; c < 2; ++c)
+                            out[((gy * 4 + dy) * W + (gx * 4 + dx)) * 2 + c] = rg[(dy * 4 + dx) * 2 + c] / 255.0f;
+            }
+        return out;
+    };
+    auto decodeBc1 = [&](const std::vector<uint8_t>& blk) {
+        std::vector<float> out(W * H * 3, 0.0f);
+        uint8_t rgba[64]{};
+        for (uint32_t gy = 0; gy < by; ++gy)
+            for (uint32_t gx = 0; gx < bx; ++gx) {
+                cyntc::ref::decodeBc1Block(blk.data() + (gy * bx + gx) * 8u, rgba);
+                for (uint32_t dy = 0; dy < 4; ++dy)
+                    for (uint32_t dx = 0; dx < 4; ++dx)
+                        for (uint32_t c = 0; c < 3; ++c)
+                            out[((gy * 4 + dy) * W + (gx * 4 + dx)) * 3 + c] = rgba[(dy * 4 + dx) * 4 + c] / 255.0f;
+            }
+        return out;
+    };
+
+    const auto q_alb = cyntc::computeQualityMetrics(albedo.pixels.data(), decodeBc7(fused_blocks[0]).data(), W, H, 4, 1.0);
+    const auto q_nrm = cyntc::computeQualityMetrics(normal.pixels.data(), decodeBc5(fused_blocks[1]).data(), W, H, 2, 1.0);
+    const auto q_orm = cyntc::computeQualityMetrics(orm.pixels.data(), decodeBc1(fused_blocks[2]).data(), W, H, 3, 1.0);
+
+    // Also test Mode C decompressFullPackToImages (1-pass -> 3 native VkImages!)
+    std::vector<cyntc::runtime::GpuCompressedImage> pack_imgs;
+    double ms_pack = 0.0;
+    cyntc::runtime::FullMultiDecompressOptions fmo{};
+    REQUIRE_MESSAGE(decomp.decompressFullPackToImages(
+        gpu_asset, fmo, ctx.async_compute_queue, ctx.async_command_pool, pack_imgs, &ms_pack, &err), err);
+    REQUIRE(pack_imgs.size() == 3);
+    for (auto& img : pack_imgs) ctx.runtime.destroyCompressedImage(img);
+
+    std::cout << "\n[Step 2 Fused 1-Pass PBR 3-Map on " << ctx.device_name << "]\n"
+              << "  Albedo BC7=" << q_alb.psnr_db << " dB | Normal BC5=" << q_nrm.psnr_db
+              << " dB | ORM BC1=" << q_orm.psnr_db << " dB\n"
+              << "  1-Pass Fused=" << us_fused << " us vs 3-Pass=" << us_sep_total
+              << " us (" << (us_sep_total / std::max(us_fused, 1e-3)) << "x speedup)\n";
+    CHECK(q_alb.psnr_db > 33.0);
+    CHECK(q_nrm.psnr_db > 34.0);
+    CHECK(q_orm.psnr_db > 32.0);
+
+    decomp.shutdown();
+    ctx.runtime.destroyAsset(gpu_asset);
+}
+
+TEST_CASE("Step 2: ASTC 6x6 CoopMat 2x2 super-block parity & Dynamic Upscale (128x128 -> 256x256)") {
+    cyntc::test::VkTestContext ctx;
+    std::string err;
+    REQUIRE_MESSAGE(ctx.init(&err), err);
+
+    const uint32_t W = 128, H = 128;
+    const auto orig = makeAstcTestTex(W, H, false);
+    const auto orig_2x = makeAstcTestTex(W * 2u, H * 2u, false);
+
+    cyntc::EncodeConfig cfg{};
+    cfg.backend = cyntc::EncodeBackend::Gpu;
+    cfg.profile = cyntc::MlpProfile::Tiny32;
+    cfg.max_mips = 1;
+    cfg.num_steps = 500;
+    cfg.batch_size = 4096;
+    cfg.generate_bc7_hints = true; // Must be auto-disabled during 2x upscale!
+    cfg.textures = {{"albedo", {}, 4, cyntc::ColorSpace::Linear, cyntc::DesktopFormat::BC7, cyntc::ArmFormat::ASTC_6x6}};
+
+    cyntc::CntcAsset asset{};
+    REQUIRE_MESSAGE(cyntc::encodeTextures(cfg, {orig}, asset).ok, "encode failed");
+
+    cyntc::runtime::GpuAsset gpu_asset{};
+    REQUIRE(ctx.runtime.uploadAsset(asset, ctx.compute_queue, ctx.command_pool, gpu_asset, true, &err));
+    REQUIRE(gpu_asset.has_bc7_hints);
+
+    cyntc::runtime::TileDecompressor decomp;
+    REQUIRE_MESSAGE(decomp.init(ctx.runtime, &err), err);
+
+    // 1. ASTC 6x6 CoopMat vs FP16 parity & speedup
+    if (decomp.supportsBackend(cyntc::runtime::ModeABackend::CoopMat)) {
+        cyntc::runtime::TileDecompressParams tp{};
+        tp.tile_blocks_x = (W + 5u) / 6u;
+        tp.tile_blocks_y = (H + 5u) / 6u;
+        tp.arm_format_override = cyntc::ArmFormat::ASTC_6x6;
+
+        std::vector<uint8_t> blk_fp16, blk_cm;
+        double us_fp16 = 0.0, us_cm = 0.0;
+        tp.backend = cyntc::runtime::ModeABackend::Fp16;
+        REQUIRE(decomp.decompressMipToBlockBuffer(gpu_asset, tp, ctx.async_compute_queue, ctx.async_command_pool, blk_fp16, &us_fp16, &err));
+        tp.backend = cyntc::runtime::ModeABackend::CoopMat;
+        REQUIRE(decomp.decompressMipToBlockBuffer(gpu_asset, tp, ctx.async_compute_queue, ctx.async_command_pool, blk_cm, &us_cm, &err));
+
+        const auto dec_fp16 = decodeAstcBufferToRgbaFloat(blk_fp16, W, H, 6, 6);
+        const auto dec_cm   = decodeAstcBufferToRgbaFloat(blk_cm, W, H, 6, 6);
+        const auto q_par  = cyntc::computeQualityMetrics(dec_fp16.data(), dec_cm.data(), W, H, 4, 1.0);
+        const auto q_orig = cyntc::computeQualityMetrics(orig.pixels.data(), dec_cm.data(), W, H, 4, 1.0);
+        std::cout << "\n[Step 2 ASTC 6x6 CoopMat on " << ctx.device_name << "]\n"
+                  << "  CoopMat vs FP16 parity=" << q_par.psnr_db << " dB | E2E=" << q_orig.psnr_db
+                  << " dB | CoopMat=" << us_cm << " us vs FP16=" << us_fp16
+                  << " us (" << (us_fp16 / std::max(us_cm, 1e-3)) << "x speedup)\n";
+        CHECK(q_par.psnr_db > 42.0);
+        CHECK(q_orig.psnr_db > 34.0);
+    }
+
+    // 2. Dynamic 2x Upscale (128x128 .cntc with BCH7 hints -> 256x256 BC7)
+    {
+        const uint32_t UW = W * 2u, UH = H * 2u;
+        const uint32_t ubx = UW / 4u, uby = UH / 4u;
+        cyntc::runtime::TileDecompressParams tp{};
+        tp.tile_blocks_x = ubx;
+        tp.tile_blocks_y = uby;
+        tp.output_width = UW;
+        tp.output_height = UH;
+        tp.use_bc7_hints = true; // Should be auto-ignored because target != native mip!
+
+        std::vector<uint8_t> up_blocks;
+        double us_up = 0.0;
+        REQUIRE(decomp.decompressMipToBlockBuffer(gpu_asset, tp, ctx.async_compute_queue, ctx.async_command_pool, up_blocks, &us_up, &err));
+
+        std::vector<float> dec_up(UW * UH * 4, 0.0f);
+        uint8_t rgba[64]{};
+        for (uint32_t gy = 0; gy < uby; ++gy)
+            for (uint32_t gx = 0; gx < ubx; ++gx) {
+                cyntc::ref::decodeBc7Block(up_blocks.data() + (gy * ubx + gx) * 16u, rgba);
+                for (uint32_t dy = 0; dy < 4; ++dy)
+                    for (uint32_t dx = 0; dx < 4; ++dx)
+                        for (uint32_t c = 0; c < 4; ++c)
+                            dec_up[((gy * 4 + dy) * UW + (gx * 4 + dx)) * 4 + c] = rgba[(dy * 4 + dx) * 4 + c] / 255.0f;
+            }
+        const auto q_up = cyntc::computeQualityMetrics(orig_2x.pixels.data(), dec_up.data(), UW, UH, 4, 1.0);
+        std::cout << "[Step 2 Dynamic Upscale 128x128 -> 256x256 BC7 on " << ctx.device_name << "]\n"
+                  << "  Upscale PSNR vs analytic 256x256=" << q_up.psnr_db << " dB | SSIM=" << q_up.ssim
+                  << " | GPU=" << us_up << " us\n";
+        CHECK(q_up.psnr_db > 33.0);
+        CHECK(q_up.ssim > 0.92);
+    }
+
+    decomp.shutdown();
+    ctx.runtime.destroyAsset(gpu_asset);
+}

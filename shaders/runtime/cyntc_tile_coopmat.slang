@@ -1,10 +1,15 @@
 // CyNTC - Modes B & C Accelerated Path: VK_KHR_cooperative_matrix (16x16x16 FP16 Tensor Cores / WMMA / DPAS)
-// 1 subgroup (32 threads) processes 1 full 4x4 block (M=16 pixels) in 16x16x16 CoopMat tiles,
-// then immediately encodes BC1..BC7 or ASTC 4x4 in a single fused pass (zero RGBA in VRAM).
+// Optimizations:
+//   1. Fused 1-pass Multi-Output PBR (1..4 logical textures encoded in parallel from 1 MLP pass!)
+//   2. Full 32-lane occupancy in Step 1 (latents) & 2x MatB weight reuse in registers across 2x16-pixel tiles!
+//   3. Native ASTC 6x6 CoopMat super-block (2x2 blocks = 144 pixels = 9 exact MatA 16x16 tiles, 0 waste,
+//      4..16 parallel encoder lanes in Step 3!).
+//   4. Dynamic output resolution upscaling (auto-disabling BCH7 hints when scaled).
 // License: MIT (Clean-Room)
 
 module cyntc_tile_coopmat;
 
+import cynnl;
 import cyntc_types;
 import cyntc_grid;
 import cyntc_bcn;
@@ -12,202 +17,361 @@ import cyntc_astc;
 
 using namespace linalg;
 
+struct TileOutputDesc {
+    uint packed_meta;           // [0..7]=first_ch, [8..15]=ch_count, [16..23]=color_space, [24..31]=target_format
+    uint hints_info;            // bit31=use_bc7_hints, [0..30]=hints_mip_byte_offset
+    uint dst_block_xy;          // [0..15]=dst_block_offset_x, [16..31]=dst_block_offset_y
+    uint dst_row_stride_blocks;
+};
+
 struct TileDecodeEncodePC {
     int  tile_origin_px_x;
     int  tile_origin_px_y;
     uint tile_blocks_x;
     uint tile_blocks_y;
-    uint dst_block_offset_x;
-    uint dst_block_offset_y;
-    uint dst_row_stride_blocks;
     uint mip_level;
-    uint mip_width;
-    uint mip_height;
-    uint first_channel;
-    uint channel_count;
-    uint color_space;
-    uint target_format;
-    uint use_bc7_hints;
-    uint hints_mip_byte_offset;
+    uint target_width;
+    uint target_height;
     uint mip_blocks_x;
-    uint reserved;
-};
-
-// Per-layer offsets into the contiguous FP16 weight & bias buffers (16 bytes per layer)
-struct Fp16LayerDesc {
-    uint w_half_offset; // element index into gFp16Weights (row-major [outDim x inDim])
-    uint b_half_offset; // element index into gFp16Biases  ([outDim])
-    uint in_dim;
-    uint out_dim;
+    uint output_count;          // 1..4 simultaneous logical outputs
+    uint reserved0;
+    uint reserved1;
+    uint reserved2;
+    TileOutputDesc outputs[4];
 };
 
 [[vk::push_constant]]
 ConstantBuffer<TileDecodeEncodePC> pc;
 
-[[vk::binding(0, 0)]] ConstantBuffer<CntcGpuAssetInfo>      gAsset;
-[[vk::binding(1, 0)]] StructuredBuffer<CntcMipGridDesc>     gMipGrids;
-[[vk::binding(2, 0)]] StructuredBuffer<CntcGpuMlpHeader>    gMlpHeaders;
-[[vk::binding(3, 0)]] StructuredBuffer<Fp16LayerDesc>       gFp16Layers;
-[[vk::binding(4, 0)]] ByteAddressBuffer                     gLatentBuf;
-[[vk::binding(5, 0)]] StructuredBuffer<CntcChannelNorm>     gChannelNorms;
-[[vk::binding(6, 0)]] ByteAddressBuffer                     gBc7Hints;
-[[vk::binding(7, 0)]] RWByteAddressBuffer                   gOutBlocks;
-[[vk::binding(8, 0)]] RWStructuredBuffer<half>              gFp16Weights;
-[[vk::binding(9, 0)]] StructuredBuffer<half>                gFp16Biases;
+[[vk::binding(0, 0)]]  ConstantBuffer<CntcGpuAssetInfo>      gAsset;
+[[vk::binding(1, 0)]]  StructuredBuffer<CntcMipGridDesc>     gMipGrids;
+[[vk::binding(2, 0)]]  StructuredBuffer<CntcCoopLayerMeta>   gCoopLayers;
+[[vk::binding(3, 0)]]  RWStructuredBuffer<half>              gFp16Weights;
+[[vk::binding(4, 0)]]  ByteAddressBuffer                     gLatentBuf;
+[[vk::binding(5, 0)]]  StructuredBuffer<CntcChannelNorm>     gChannelNorms;
+[[vk::binding(6, 0)]]  ByteAddressBuffer                     gBc7Hints;
+[[vk::binding(7, 0)]]  RWByteAddressBuffer                   gOutBlocks0;
+[[vk::binding(8, 0)]]  StructuredBuffer<half>                gFp16Biases;
+[[vk::binding(9, 0)]]  RWByteAddressBuffer                   gOutBlocks1;
+[[vk::binding(10, 0)]] RWByteAddressBuffer                   gOutBlocks2;
+[[vk::binding(11, 0)]] RWByteAddressBuffer                   gOutBlocks3;
 
 typealias MatA = CoopMat<half, MemoryScope.Subgroup, 16, 16, CoopMatMatrixUse.MatrixA>;
 typealias MatB = CoopMat<half, MemoryScope.Subgroup, 16, 16, CoopMatMatrixUse.MatrixB>;
 typealias MatC = CoopMat<half, MemoryScope.Subgroup, 16, 16, CoopMatMatrixUse.MatrixAccumulator>;
 
-// Ping-pong 16 pixels x 64 features in FP16 groupshared (2 KB each = 4 KB total!)
-groupshared half sPing[16 * 64];
-groupshared half sPong[16 * 64];
+// Ping-pong 32 pixels (2 x 16-pixel MatA tiles!) x 64 features in FP16 = 4 KB + 4 KB = 8 KB
+groupshared half sPing[32 * 64];
+groupshared half sPong[32 * 64];
+// Output cache for ASTC 6x6 super-block (2x2 blocks = 144 pixels x 16 channels = 4608 B; total 12.5 KB < 16 KB)
+groupshared half sAstcOut[144 * 16];
 
 float logToHdr(float v) {
     return max(exp2(v) - 1.0, 0.0);
 }
 
-uint readHintByte(int blockX, int blockY) {
-    if (pc.use_bc7_hints == 0u) return 0xFFu;
-    uint mipBlocksY = (pc.mip_height + 3u) >> 2u;
+void storeOut2(uint outIdx, uint byteOff, uint2 val) {
+    if (outIdx == 0u) gOutBlocks0.Store2(byteOff, val);
+    else if (outIdx == 1u) gOutBlocks1.Store2(byteOff, val);
+    else if (outIdx == 2u) gOutBlocks2.Store2(byteOff, val);
+    else gOutBlocks3.Store2(byteOff, val);
+}
+
+void storeOut4(uint outIdx, uint byteOff, uint4 val) {
+    if (outIdx == 0u) gOutBlocks0.Store4(byteOff, val);
+    else if (outIdx == 1u) gOutBlocks1.Store4(byteOff, val);
+    else if (outIdx == 2u) gOutBlocks2.Store4(byteOff, val);
+    else gOutBlocks3.Store4(byteOff, val);
+}
+
+uint readHintByte(uint hintsInfo, int blockX, int blockY) {
+    if ((hintsInfo & 0x80000000u) == 0u) return 0xFFu;
+    uint hintsOff = hintsInfo & 0x7FFFFFFFu;
+    uint mipBlocksY = (pc.target_height + 3u) >> 2u;
     uint bx = uint(clamp(blockX, 0, int(pc.mip_blocks_x) - 1));
     uint by = uint(clamp(blockY, 0, int(mipBlocksY) - 1));
-    uint byteIdx = pc.hints_mip_byte_offset + by * pc.mip_blocks_x + bx;
+    uint byteIdx = hintsOff + by * pc.mip_blocks_x + bx;
     uint word = gBc7Hints.Load(byteIdx & ~3u);
     return (word >> ((byteIdx & 3u) * 8u)) & 0xFFu;
 }
 
-[shader("compute")]
-[numthreads(32, 1, 1)]
-public void mainTileBcnCoopMat(
-    uint3 groupId : SV_GroupID,
-    uint3 ltid    : SV_GroupThreadID)
-{
-    uint localBlkX = groupId.x;
-    uint localBlkY = groupId.y;
-    if (localBlkX >= pc.tile_blocks_x || localBlkY >= pc.tile_blocks_y) {
-        return;
-    }
-
-    uint lane = ltid.x;
-    CntcGpuMlpHeader mlp = gMlpHeaders[gAsset.mlp_id];
-    uint inDim0 = mlp.layer_dims[0];
-
-    // Step 1: Lanes 0..15 evaluate latent grids + positional encoding for the 16 pixels of this 4x4 block
-    if (lane < 16u) {
-        uint lx = lane & 3u;
-        uint ly = lane >> 2u;
-        int px = clamp(pc.tile_origin_px_x + int(localBlkX * 4u + lx), 0, int(pc.mip_width) - 1);
-        int py = clamp(pc.tile_origin_px_y + int(localBlkY * 4u + ly), 0, int(pc.mip_height) - 1);
-        float2 uv = float2(
-            (float(px) + 0.5) / float(pc.mip_width),
-            (float(py) + 0.5) / float(pc.mip_height));
-
-        float inputVec[CYNTC_MAX_HIDDEN_DIM];
-        cyntcBuildMlpInput(gAsset, gMipGrids, gLatentBuf, pc.mip_level, uv.x, uv.y, inputVec);
-        uint paddedIn0 = (inDim0 + 15u) & ~15u;
-        for (uint k = 0; k < paddedIn0; ++k) {
-            sPing[lane * 64u + k] = (k < inDim0) ? half(inputVec[k]) : half(0.0);
-        }
-    }
-    GroupMemoryBarrierWithGroupSync();
-
-    // Step 2: Cooperative Matrix 16x16x16 FP16 MLP inference across the entire 4x4 block (M=16)
+// Evaluates the full CyNNL MLP via CoopMat 16x16x16 on 32 pixels (2 x 16-pixel tiles) simultaneously,
+// loading MatB weights ONCE per (nOff, kOff) and reusing them across both MatA tiles!
+// Returns true if final decoded channels reside in sPing, false if in sPong.
+bool runCoopMatMlp32(uint lane, bool twoTiles) {
     bool pingIsSrc = true;
-    uint layerBase = gAsset.mlp_id * CYNTC_MAX_LAYERS;
+    CynnlActivationParams ap = cyntcDefaultActParams();
+    uint numRows = twoTiles ? 32u : 16u;
 
-    for (uint l = 0; l < mlp.num_layers; ++l) {
-        Fp16LayerDesc ld = gFp16Layers[layerBase + l];
-        uint inDim  = ld.in_dim;
-        uint outDim = ld.out_dim;
-        bool isLast = (l + 1u == mlp.num_layers);
+    for (uint l = 0u; l < gAsset.num_layers; ++l) {
+        CntcCoopLayerMeta ld = gCoopLayers[l];
+        uint paddedIn = ld.paddedIn;
+        uint outDim   = ld.outDim;
 
-        for (uint nOff = 0; nOff < outDim; nOff += 16u) {
-            MatC acc = MatC(half(0.0));
-            for (uint kOff = 0; kOff < inDim; kOff += 16u) {
-                MatA a = pingIsSrc
+        for (uint nOff = 0u; nOff < outDim; nOff += 16u) {
+            MatC acc0 = MatC(half(0.0));
+            MatC acc1 = MatC(half(0.0));
+            for (uint kOff = 0u; kOff < paddedIn; kOff += 16u) {
+                MatB b = MatB.Load<CoopMatMatrixLayout.ColumnMajor>(
+                    gFp16Weights, ld.dstWeightHalfOff + nOff * paddedIn + kOff, paddedIn);
+
+                MatA a0 = pingIsSrc
                     ? MatA.Load<CoopMatMatrixLayout.RowMajor>(sPing, kOff, 64u)
                     : MatA.Load<CoopMatMatrixLayout.RowMajor>(sPong, kOff, 64u);
+                acc0 = coopMatMulAdd<half, false>(a0, b, acc0);
 
-                // W is row-major [outDim x inDim], so W^T [inDim x outDim] is ColumnMajor with stride inDim!
-                MatB b = MatB.Load<CoopMatMatrixLayout.ColumnMajor>(
-                    gFp16Weights, ld.w_half_offset + nOff * inDim + kOff, inDim);
-
-                acc = coopMatMulAdd<half, false>(a, b, acc);
+                if (twoTiles) {
+                    MatA a1 = pingIsSrc
+                        ? MatA.Load<CoopMatMatrixLayout.RowMajor>(sPing, 16u * 64u + kOff, 64u)
+                        : MatA.Load<CoopMatMatrixLayout.RowMajor>(sPong, 16u * 64u + kOff, 64u);
+                    acc1 = coopMatMulAdd<half, false>(a1, b, acc1);
+                }
             }
 
             if (pingIsSrc) {
-                acc.Store<CoopMatMatrixLayout.RowMajor>(sPong, nOff, 64u);
+                acc0.Store<CoopMatMatrixLayout.RowMajor>(sPong, nOff, 64u);
+                if (twoTiles) acc1.Store<CoopMatMatrixLayout.RowMajor>(sPong, 16u * 64u + nOff, 64u);
             } else {
-                acc.Store<CoopMatMatrixLayout.RowMajor>(sPing, nOff, 64u);
+                acc0.Store<CoopMatMatrixLayout.RowMajor>(sPing, nOff, 64u);
+                if (twoTiles) acc1.Store<CoopMatMatrixLayout.RowMajor>(sPing, 16u * 64u + nOff, 64u);
             }
         }
         GroupMemoryBarrierWithGroupSync();
 
-        // Add bias + apply HardSwish/LeakyReLU in parallel across all 32 threads
-        uint totalElems = 16u * outDim;
+        // Add bias + CyNNL activation across all 32 lanes
+        uint totalElems = numRows * outDim;
         for (uint idx = lane; idx < totalElems; idx += 32u) {
             uint row = idx / outDim;
             uint col = idx % outDim;
             uint sIdx = row * 64u + col;
-            float val = float(pingIsSrc ? sPong[sIdx] : sPing[sIdx]) + float(gFp16Biases[ld.b_half_offset + col]);
-            if (!isLast) {
-                val = cyntcActivation(val, mlp.activation);
-            }
+            float val = float(pingIsSrc ? sPong[sIdx] : sPing[sIdx]) + float(gFp16Biases[ld.dstBiasHalfOff + col]);
+            val = cynnlActivateForward(ld.activation, val, ap);
             if (pingIsSrc) sPong[sIdx] = half(val);
             else           sPing[sIdx] = half(val);
         }
         GroupMemoryBarrierWithGroupSync();
         pingIsSrc = !pingIsSrc;
     }
+    return pingIsSrc;
+}
 
-    // Step 3: Lane 0 packs the 16 decoded pixels directly into BC1..BC7 or ASTC 4x4 (zero RGBA in VRAM!)
-    if (lane == 0u) {
+// =============================================================================
+// Entry 1: BC1..BC7 & ASTC 4x4 (2 horizontal 4x4 blocks = 32 pixels / workgroup)
+//   - Step 1: 32/32 lanes active evaluating latents (100% occupancy!)
+//   - Step 2: 2x MatB weight reuse in registers across both 4x4 blocks!
+//   - Step 3: 2 * output_count lanes encode blocks & PBR maps in parallel!
+// =============================================================================
+[shader("compute")]
+[numthreads(32, 1, 1)]
+public void mainTileBcnCoopMat(
+    uint3 groupId : SV_GroupID,
+    uint3 ltid    : SV_GroupThreadID)
+{
+    uint baseBlkX = groupId.x * 2u;
+    uint localBlkY = groupId.y;
+    if (baseBlkX >= pc.tile_blocks_x || localBlkY >= pc.tile_blocks_y) {
+        return;
+    }
+
+    uint lane = ltid.x;
+    uint blkSub = lane >> 4u;    // 0 = left 4x4 block, 1 = right 4x4 block
+    uint pxInBlk = lane & 15u;   // 0..15
+    uint localBlkX = min(baseBlkX + blkSub, pc.tile_blocks_x - 1u);
+
+    CntcCoopLayerMeta l0 = gCoopLayers[0u];
+    uint inDim0 = l0.inDim;
+    uint paddedIn0 = l0.paddedIn;
+
+    // Step 1: ALL 32 lanes evaluate latent grids + positional encoding simultaneously!
+    {
+        uint lx = pxInBlk & 3u;
+        uint ly = pxInBlk >> 2u;
+        int px = clamp(pc.tile_origin_px_x + int(localBlkX * 4u + lx), 0, int(pc.target_width) - 1);
+        int py = clamp(pc.tile_origin_px_y + int(localBlkY * 4u + ly), 0, int(pc.target_height) - 1);
+        float2 uv = float2(
+            (float(px) + 0.5) / float(pc.target_width),
+            (float(py) + 0.5) / float(pc.target_height));
+
+        float inputVec[CYNTC_MAX_HIDDEN_DIM];
+        cyntcBuildMlpInput(gAsset, gMipGrids, gLatentBuf, pc.mip_level, uv.x, uv.y, inputVec);
+        for (uint k = 0u; k < paddedIn0; ++k) {
+            sPing[lane * 64u + k] = (k < inDim0) ? half(inputVec[k]) : half(0.0);
+        }
+    }
+    GroupMemoryBarrierWithGroupSync();
+
+    // Step 2: CoopMat 16x16x16 MLP on both 4x4 blocks simultaneously (2x MatB weight reuse!)
+    bool hasRightBlk = (baseBlkX + 1u) < pc.tile_blocks_x;
+    bool resInPing = runCoopMatMlp32(lane, hasRightBlk);
+
+    // Step 3: Up to 2 * output_count (2..8) lanes encode all blocks & PBR outputs IN PARALLEL!
+    uint numBlocks = hasRightBlk ? 2u : 1u;
+    uint totalJobs = numBlocks * pc.output_count;
+    if (lane < totalJobs) {
+        uint bIdx   = lane / pc.output_count;
+        uint outIdx = lane % pc.output_count;
+        uint curBlkX = baseBlkX + bIdx;
+
+        TileOutputDesc od = pc.outputs[outIdx];
+        uint firstCh = od.packed_meta & 0xFFu;
+        uint chCount = (od.packed_meta >> 8u) & 0xFFu;
+        uint cs      = (od.packed_meta >> 16u) & 0xFFu;
+        uint fmt     = (od.packed_meta >> 24u) & 0xFFu;
+        uint dstOffX = od.dst_block_xy & 0xFFFFu;
+        uint dstOffY = (od.dst_block_xy >> 16u) & 0xFFFFu;
+
+        uint pxBase = bIdx * 16u;
         float4 blkPx[16];
-        for (uint p = 0; p < 16u; ++p) {
+        for (uint p = 0u; p < 16u; ++p) {
             float vals[4] = { 0.0, 0.0, 0.0, 1.0 };
-            for (uint lc = 0; lc < pc.channel_count && lc < 4u; ++lc) {
-                uint gc = pc.first_channel + lc;
-                float v = float(pingIsSrc ? sPing[p * 64u + gc] : sPong[p * 64u + gc]);
+            for (uint lc = 0u; lc < chCount && lc < 4u; ++lc) {
+                uint gc = firstCh + lc;
+                float v = float(resInPing ? sPing[(pxBase + p) * 64u + gc] : sPong[(pxBase + p) * 64u + gc]);
                 if (gAsset.apply_denorm != 0u) {
                     CntcChannelNorm cn = gChannelNorms[gc];
                     v = v * cn.scale + cn.bias;
                 }
-                if (pc.color_space == 3u) v = logToHdr(v);
+                if (cs == 3u) v = logToHdr(v);
                 vals[lc] = v;
             }
             blkPx[p] = float4(vals[0], vals[1], vals[2], vals[3]);
         }
 
-        uint dstBlkX = pc.dst_block_offset_x + localBlkX;
-        uint dstBlkY = pc.dst_block_offset_y + localBlkY;
-        uint dstLinearBlk = dstBlkY * pc.dst_row_stride_blocks + dstBlkX;
+        uint dstBlkX = dstOffX + curBlkX;
+        uint dstBlkY = dstOffY + localBlkY;
+        uint dstLinearBlk = dstBlkY * od.dst_row_stride_blocks + dstBlkX;
 
-        if (pc.target_format == CYNTC_FMT_BC1) {
+        if (fmt == CYNTC_FMT_BC1) {
             float3 rgb[16];
-            for (uint i = 0; i < 16u; ++i) rgb[i] = blkPx[i].xyz;
-            gOutBlocks.Store2(dstLinearBlk * 8u, encodeBc1Block(rgb));
-        } else if (pc.target_format == CYNTC_FMT_BC4) {
+            for (uint i = 0u; i < 16u; ++i) rgb[i] = blkPx[i].xyz;
+            storeOut2(outIdx, dstLinearBlk * 8u, encodeBc1Block(rgb));
+        } else if (fmt == CYNTC_FMT_BC4) {
             float r[16];
-            for (uint i = 0; i < 16u; ++i) r[i] = blkPx[i].x;
-            gOutBlocks.Store2(dstLinearBlk * 8u, encodeBc4Block(r));
-        } else if (pc.target_format == CYNTC_FMT_BC3) {
-            gOutBlocks.Store4(dstLinearBlk * 16u, encodeBc3Block(blkPx));
-        } else if (pc.target_format == CYNTC_FMT_BC5) {
+            for (uint i = 0u; i < 16u; ++i) r[i] = blkPx[i].x;
+            storeOut2(outIdx, dstLinearBlk * 8u, encodeBc4Block(r));
+        } else if (fmt == CYNTC_FMT_BC3) {
+            storeOut4(outIdx, dstLinearBlk * 16u, encodeBc3Block(blkPx));
+        } else if (fmt == CYNTC_FMT_BC5) {
             float2 rg[16];
-            for (uint i = 0; i < 16u; ++i) rg[i] = blkPx[i].xy;
-            gOutBlocks.Store4(dstLinearBlk * 16u, encodeBc5Block(rg));
-        } else if (pc.target_format == CYNTC_FMT_BC6H) {
+            for (uint i = 0u; i < 16u; ++i) rg[i] = blkPx[i].xy;
+            storeOut4(outIdx, dstLinearBlk * 16u, encodeBc5Block(rg));
+        } else if (fmt == CYNTC_FMT_BC6H) {
             float3 rgb[16];
-            for (uint i = 0; i < 16u; ++i) rgb[i] = blkPx[i].xyz;
-            gOutBlocks.Store4(dstLinearBlk * 16u, encodeBc6hBlock(rgb));
-        } else if (pc.target_format == CYNTC_FMT_ASTC_4x4) {
-            gOutBlocks.Store4(dstLinearBlk * 16u, encodeAstc4x4Block(blkPx));
+            for (uint i = 0u; i < 16u; ++i) rgb[i] = blkPx[i].xyz;
+            storeOut4(outIdx, dstLinearBlk * 16u, encodeBc6hBlock(rgb));
+        } else if (fmt == CYNTC_FMT_ASTC_4x4) {
+            storeOut4(outIdx, dstLinearBlk * 16u, encodeAstc4x4Block(blkPx));
         } else {
-            int mipBlkX = (pc.tile_origin_px_x + int(localBlkX * 4u)) >> 2;
+            int mipBlkX = (pc.tile_origin_px_x + int(curBlkX * 4u)) >> 2;
             int mipBlkY = (pc.tile_origin_px_y + int(localBlkY * 4u)) >> 2;
-            uint hint = readHintByte(mipBlkX, mipBlkY);
-            gOutBlocks.Store4(dstLinearBlk * 16u, encodeBc7Block(blkPx, hint));
+            uint hint = readHintByte(od.hints_info, mipBlkX, mipBlkY);
+            storeOut4(outIdx, dstLinearBlk * 16u, encodeBc7Block(blkPx, hint));
+        }
+    }
+}
+
+// =============================================================================
+// Entry 2: ASTC 6x6 Accelerated via CoopMat 16x16x16!
+//   2x2 ASTC 6x6 blocks = 12x12 = 144 pixels = EXACTLY 9 MatA 16x16 tiles (0 waste!)
+//   Processed in 5 micro-batches (4 x 32px with 2x MatB reuse + 1 x 16px),
+//   then 4 * output_count (4..16) lanes encode all 4 blocks x all outputs IN PARALLEL!
+// =============================================================================
+[shader("compute")]
+[numthreads(32, 1, 1)]
+public void mainTileAstc6x6CoopMat(
+    uint3 groupId : SV_GroupID,
+    uint3 ltid    : SV_GroupThreadID)
+{
+    uint baseBlkX = groupId.x * 2u;
+    uint baseBlkY = groupId.y * 2u;
+    if (baseBlkX >= pc.tile_blocks_x || baseBlkY >= pc.tile_blocks_y) {
+        return;
+    }
+
+    uint lane = ltid.x;
+    CntcCoopLayerMeta l0 = gCoopLayers[0u];
+    uint inDim0 = l0.inDim;
+    uint paddedIn0 = l0.paddedIn;
+    uint numCh = gAsset.num_channels;
+
+    // 144 pixels processed in 5 batches: [0..31], [32..63], [64..95], [96..127], [128..143]
+    for (uint batchStart = 0u; batchStart < 144u; batchStart += 32u) {
+        bool twoTiles = (batchStart + 32u) <= 144u;
+        uint batchPx = twoTiles ? 32u : 16u;
+
+        if (lane < batchPx) {
+            uint pIdx = batchStart + lane; // 0..143 inside 12x12 super-block
+            uint sx = pIdx % 12u;
+            uint sy = pIdx / 12u;
+            int px = clamp(pc.tile_origin_px_x + int(baseBlkX * 6u + sx), 0, int(pc.target_width) - 1);
+            int py = clamp(pc.tile_origin_px_y + int(baseBlkY * 6u + sy), 0, int(pc.target_height) - 1);
+            float2 uv = float2(
+                (float(px) + 0.5) / float(pc.target_width),
+                (float(py) + 0.5) / float(pc.target_height));
+
+            float inputVec[CYNTC_MAX_HIDDEN_DIM];
+            cyntcBuildMlpInput(gAsset, gMipGrids, gLatentBuf, pc.mip_level, uv.x, uv.y, inputVec);
+            for (uint k = 0u; k < paddedIn0; ++k) {
+                sPing[lane * 64u + k] = (k < inDim0) ? half(inputVec[k]) : half(0.0);
+            }
+        }
+        GroupMemoryBarrierWithGroupSync();
+
+        bool resInPing = runCoopMatMlp32(lane, twoTiles);
+
+        // Store decoded channels into sAstcOut[pIdx * 16 + c] across all 32 lanes
+        uint totalStore = batchPx * numCh;
+        for (uint idx = lane; idx < totalStore; idx += 32u) {
+            uint lp = idx / numCh;
+            uint gc = idx % numCh;
+            float v = float(resInPing ? sPing[lp * 64u + gc] : sPong[lp * 64u + gc]);
+            if (gAsset.apply_denorm != 0u) {
+                CntcChannelNorm cn = gChannelNorms[gc];
+                v = v * cn.scale + cn.bias;
+            }
+            sAstcOut[(batchStart + lp) * 16u + gc] = half(v);
+        }
+        GroupMemoryBarrierWithGroupSync();
+    }
+
+    // Step 3: 4 * output_count (4..16) lanes encode all 2x2 ASTC 6x6 blocks x 1..4 outputs IN PARALLEL!
+    uint totalJobs = 4u * pc.output_count;
+    if (lane < totalJobs) {
+        uint bIdx   = lane / pc.output_count; // 0..3 -> (bx, by) in 2x2
+        uint outIdx = lane % pc.output_count;
+        uint bSubX  = bIdx & 1u;
+        uint bSubY  = bIdx >> 1u;
+        uint curBlkX = baseBlkX + bSubX;
+        uint curBlkY = baseBlkY + bSubY;
+
+        if (curBlkX < pc.tile_blocks_x && curBlkY < pc.tile_blocks_y) {
+            TileOutputDesc od = pc.outputs[outIdx];
+            uint firstCh = od.packed_meta & 0xFFu;
+            uint chCount = (od.packed_meta >> 8u) & 0xFFu;
+            uint cs      = (od.packed_meta >> 16u) & 0xFFu;
+            uint dstOffX = od.dst_block_xy & 0xFFFFu;
+            uint dstOffY = (od.dst_block_xy >> 16u) & 0xFFFFu;
+
+            float4 blkPx[36];
+            for (uint ly = 0u; ly < 6u; ++ly) {
+                uint sy = bSubY * 6u + ly;
+                for (uint lx = 0u; lx < 6u; ++lx) {
+                    uint sx = bSubX * 6u + lx;
+                    uint pIdx = sy * 12u + sx;
+                    float vals[4] = { 0.0, 0.0, 0.0, 1.0 };
+                    for (uint lc = 0u; lc < chCount && lc < 4u; ++lc) {
+                        float v = float(sAstcOut[pIdx * 16u + firstCh + lc]);
+                        if (cs == 3u) v = logToHdr(v);
+                        vals[lc] = v;
+                    }
+                    blkPx[ly * 6u + lx] = float4(vals[0], vals[1], vals[2], vals[3]);
+                }
+            }
+
+            uint dstBlkX = dstOffX + curBlkX;
+            uint dstBlkY = dstOffY + curBlkY;
+            uint dstLinearBlk = dstBlkY * od.dst_row_stride_blocks + dstBlkX;
+            storeOut4(outIdx, dstLinearBlk * 16u, encodeAstc6x6Block(blkPx));
         }
     }
 }

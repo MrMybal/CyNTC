@@ -17,6 +17,7 @@ set(CYNTC_SLANG_VERSION "2026.23" CACHE STRING "Slang release version to fetch i
 
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 
+include(ImportCyNNL)
 include(Dependencies)
 if(CYNTC_ENABLE_VULKAN)
     include(SlangShaders)
@@ -48,7 +49,12 @@ target_include_directories(cyntc_core
         $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
         $<INSTALL_INTERFACE:include>
 )
-target_link_libraries(cyntc_core PRIVATE cyntc_warnings)
+target_link_libraries(cyntc_core
+    PUBLIC
+        cynnl::core
+    PRIVATE
+        cyntc_warnings
+)
 
 # =============================================================================
 # 2. Compiled Slang SPIR-V shaders (when Vulkan is enabled)
@@ -58,9 +64,13 @@ if(CYNTC_ENABLE_VULKAN)
     file(MAKE_DIRECTORY "${CYNTC_SHADER_GEN_DIR}")
 
     set(CYNTC_COMMON_SLANG_DEPS
+        "${CYNNL_PUBLIC_SHADERS_DIR}/cynnl.slang"
+        "${CYNNL_PUBLIC_SHADERS_DIR}/cynnl_common.slang"
+        "${CYNNL_PUBLIC_SHADERS_DIR}/cynnl_encodings.slang"
+        "${CYNNL_PUBLIC_SHADERS_DIR}/cynnl_mlp_inline.slang"
+        "${CYNNL_PUBLIC_SHADERS_DIR}/cynnl_coopvec.slang"
         "${CMAKE_CURRENT_SOURCE_DIR}/shaders/common/cyntc_types.slang"
         "${CMAKE_CURRENT_SOURCE_DIR}/shaders/common/cyntc_grid.slang"
-        "${CMAKE_CURRENT_SOURCE_DIR}/shaders/common/cyntc_mlp_backend.slang"
         "${CMAKE_CURRENT_SOURCE_DIR}/shaders/encoders/cyntc_bcn.slang"
         "${CMAKE_CURRENT_SOURCE_DIR}/shaders/encoders/cyntc_astc.slang"
     )
@@ -148,6 +158,17 @@ if(CYNTC_ENABLE_VULKAN)
     )
 
     cyntc_add_slang_shader(
+        NAME tile_astc6x6_coopmat
+        SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/shaders/runtime/cyntc_tile_coopmat.slang"
+        ENTRY mainTileAstc6x6CoopMat
+        STAGE compute
+        PROFILE spirv_1_6
+        CAPABILITIES spvCooperativeMatrixKHR
+        OUTPUT_DIR "${CYNTC_SHADER_GEN_DIR}"
+        DEPENDS ${CYNTC_COMMON_SLANG_DEPS}
+    )
+
+    cyntc_add_slang_shader(
         NAME bc7_hints
         SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/shaders/train/cyntc_bc7_hints.slang"
         ENTRY mainBc7Hints
@@ -178,6 +199,18 @@ if(CYNTC_ENABLE_VULKAN)
     )
 
     cyntc_add_slang_shader(
+        NAME train_step_atomicf32
+        SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/shaders/train/cyntc_train_step.slang"
+        ENTRY mainTrainStep
+        STAGE compute
+        PROFILE spirv_1_6
+        CAPABILITIES spvAtomicFloat32AddEXT
+        DEFINES CYNTC_USE_HW_FLOAT_ATOMIC=1
+        OUTPUT_DIR "${CYNTC_SHADER_GEN_DIR}"
+        DEPENDS ${CYNTC_COMMON_SLANG_DEPS}
+    )
+
+    cyntc_add_slang_shader(
         NAME train_adam
         SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/shaders/train/cyntc_adam.slang"
         ENTRY mainAdamUpdate
@@ -196,9 +229,11 @@ if(CYNTC_ENABLE_VULKAN)
         "${CYNTC_SHADER_GEN_DIR}/tile_bcn_coopmat_spv.hpp"
         "${CYNTC_SHADER_GEN_DIR}/tile_astc6x6_fp16_spv.hpp"
         "${CYNTC_SHADER_GEN_DIR}/tile_astc6x6_dp4a_spv.hpp"
+        "${CYNTC_SHADER_GEN_DIR}/tile_astc6x6_coopmat_spv.hpp"
         "${CYNTC_SHADER_GEN_DIR}/bc7_hints_spv.hpp"
         "${CYNTC_SHADER_GEN_DIR}/hw_sample_verify_spv.hpp"
         "${CYNTC_SHADER_GEN_DIR}/train_step_spv.hpp"
+        "${CYNTC_SHADER_GEN_DIR}/train_step_atomicf32_spv.hpp"
         "${CYNTC_SHADER_GEN_DIR}/train_adam_spv.hpp"
     )
 
@@ -226,8 +261,7 @@ if(CYNTC_ENABLE_VULKAN)
     target_link_libraries(cyntc_runtime
         PUBLIC
             cyntc_core
-            Vulkan::Headers
-            volk_headers
+            cynnl::vk
         PRIVATE
             cyntc_shaders
             cyntc_warnings
@@ -276,8 +310,7 @@ endif()
 if(CYNTC_ENABLE_VULKAN)
     target_link_libraries(cyntc_encode
         PRIVATE
-            Vulkan::Headers
-            volk
+            cynnl::vk
             cyntc_shaders
     )
     target_compile_definitions(cyntc_encode PUBLIC CYNTC_HAS_VULKAN=1)

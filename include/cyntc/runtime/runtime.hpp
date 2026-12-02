@@ -3,12 +3,10 @@
 #include <cyntc/core/bc7_hints.hpp>
 #include <cyntc/core/container.hpp>
 
-#ifndef VK_NO_PROTOTYPES
-#define VK_NO_PROTOTYPES
-#endif
-#include <volk.h>
+#include <cynnl/vk/context.hpp>
 
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -16,11 +14,13 @@ namespace cyntc::runtime {
 
 struct DeviceCapabilities {
     bool supports_fp16 = false;
-    bool supports_dp4a = false;         // VK_KHR_shader_integer_dot_product
-    bool supports_coop_matrix = false;  // VK_KHR_cooperative_matrix (16x16x16 FP16, Wave32)
-    bool supports_coop_vector = false;  // VK_NV_cooperative_vector
-    bool supports_astc_hw = false;      // Native hardware ASTC LDR sampling (ARM64 Mali/Adreno/Apple)
+    bool supports_dp4a = false;                   // VK_KHR_shader_integer_dot_product
+    bool supports_coop_matrix = false;            // VK_KHR_cooperative_matrix (16x16x16 FP16, Wave32)
+    bool supports_coop_vector = false;            // VK_NV_cooperative_vector
+    bool supports_coop_vec_optimal_layout = false;// VK_COOPERATIVE_VECTOR_MATRIX_LAYOUT_INFERENCING_OPTIMAL_NV
+    bool supports_astc_hw = false;                // Native hardware ASTC LDR sampling (ARM64 Mali/Adreno/Apple)
     bool supports_subgroup_size_control = false;
+    bool supports_float32_atomic_add = false;     // VK_EXT_shader_atomic_float
     bool coop_matrix_use_wave32_control = false;
     uint32_t subgroup_size = 32;
     uint32_t min_subgroup_size = 32;
@@ -35,16 +35,19 @@ struct RuntimeCreateInfo {
     PFN_vkGetInstanceProcAddr get_instance_proc_addr = nullptr;
     PFN_vkGetDeviceProcAddr get_device_proc_addr = nullptr;
     VkInstance instance = VK_NULL_HANDLE;
+    uint32_t compute_queue_family = 0;
     // Caller indicates which optional device extensions/features were enabled on VkDevice
     bool enable_coop_matrix = false;
     bool enable_coop_vector = false;
     bool enable_subgroup_size_control = false;
+    bool enable_buffer_device_address = false;
 };
 
 struct GpuBuffer {
     VkBuffer buffer = VK_NULL_HANDLE;
     VkDeviceMemory memory = VK_NULL_HANDLE;
     VkDeviceSize size = 0;
+    VkDeviceAddress device_address = 0;
 };
 
 struct GpuCompressedImage {
@@ -60,22 +63,29 @@ struct GpuCompressedImage {
 struct GpuAsset {
     GpuBuffer asset_info_ubo{};
     GpuBuffer mip_grids_ssbo{};
-    GpuBuffer mlp_headers_ssbo{};
-    GpuBuffer mlp_payload_ssbo{};
     GpuBuffer latent_ssbo{};
     GpuBuffer channel_norms_ssbo{};
     GpuBuffer bc7_hints_ssbo{};
 
-    // Contiguous FP16 weight/bias cache built on upload for VK_KHR_cooperative_matrix & VK_NV_cooperative_vector
-    GpuBuffer fp16_layers_ssbo{};
-    GpuBuffer fp16_weights_ssbo{};
-    GpuBuffer fp16_biases_ssbo{};
+    // CyNNL inline MLP buffers (shared by Mode A FP16/DP4a & Modes B/C FP16/DP4a)
+    GpuBuffer cynnl_layers_ssbo{};       // CynnlLayerDesc[]
+    GpuBuffer cynnl_fp16_params_ssbo{};  // Packed FP16 weights + biases
+    GpuBuffer cynnl_int8_weights_ssbo{}; // 4-byte row-aligned INT8 weights
+    GpuBuffer cynnl_int8_scales_ssbo{};  // Per-output-channel FP32 weight scales
+    GpuBuffer cynnl_float_params_ssbo{}; // FP32 weights + biases (biases read by cynnlMlpEvalDp4a)
+
+    // CyNNL cooperative weight/bias cache (shared by CoopMat 16x16x16 & CoopVec RowMajor/InferencingOptimal)
+    GpuBuffer coop_layers_ssbo{};        // CynnlCoopLayerMeta[]
+    GpuBuffer fp16_weights_ssbo{};       // 16x16-padded RowMajor FP16 weights (for CoopMat + CoopVec fallback)
+    GpuBuffer fp16_biases_ssbo{};        // 16-padded FP16 biases
+    GpuBuffer coopvec_opt_weights_ssbo{};// Hardware InferencingOptimal layout (vkCmdConvertCooperativeVectorMatrixNV)
 
     uint32_t width = 0;
     uint32_t height = 0;
     uint32_t num_channels = 0;
     uint32_t num_mips = 0;
     bool has_bc7_hints = false;
+    bool coopvec_optimal_layout = false;
     std::vector<CntcTextureDesc> textures;
     Bc7HintsTable bc7_hints_table;
 };
@@ -86,7 +96,7 @@ VkFormat toVkFormat(ArmFormat fmt, ColorSpace cs = ColorSpace::Linear) noexcept;
 uint32_t blockByteSize(DesktopFormat fmt) noexcept;
 uint32_t blockByteSize(ArmFormat fmt) noexcept;
 
-// Engine-agnostic Vulkan 1.3 runtime handle (never owns VkDevice or VkInstance)
+// Engine-agnostic Vulkan 1.3 runtime handle backed by cynnl::vk::VkContext (never owns VkDevice or VkInstance)
 class VulkanRuntime {
 public:
     VulkanRuntime() = default;
@@ -98,10 +108,11 @@ public:
     bool init(const RuntimeCreateInfo& info, std::string* out_error = nullptr);
     void shutdown();
 
-    bool isInitialized() const noexcept { return device_ != VK_NULL_HANDLE; }
-    VkDevice device() const noexcept { return device_; }
-    VkPhysicalDevice physicalDevice() const noexcept { return physical_device_; }
-    const VolkDeviceTable& vk() const noexcept { return vk_table_; }
+    bool isInitialized() const noexcept { return cynnl_ctx_.has_value(); }
+    VkDevice device() const noexcept { return cynnl_ctx_ ? cynnl_ctx_->device() : VK_NULL_HANDLE; }
+    VkPhysicalDevice physicalDevice() const noexcept { return cynnl_ctx_ ? cynnl_ctx_->physicalDevice() : VK_NULL_HANDLE; }
+    const VolkDeviceTable& vk() const noexcept { return cynnl_ctx_->table(); }
+    const cynnl::vk::VkContext& cynnlContext() const noexcept { return *cynnl_ctx_; }
     const DeviceCapabilities& capabilities() const noexcept { return caps_; }
 
     bool createBuffer(
@@ -130,10 +141,7 @@ public:
     void destroyAsset(GpuAsset& gpu_asset) const;
 
 private:
-    VkPhysicalDevice physical_device_ = VK_NULL_HANDLE;
-    VkDevice device_ = VK_NULL_HANDLE;
-    VolkDeviceTable vk_table_{};
-    VkPhysicalDeviceMemoryProperties mem_props_{};
+    std::optional<cynnl::vk::VkContext> cynnl_ctx_;
     DeviceCapabilities caps_{};
 };
 

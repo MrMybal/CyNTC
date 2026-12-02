@@ -1,7 +1,9 @@
 #include "trainer_internal.hpp"
 #include <cyntc/core/bc7_hints.hpp>
 
-#include <volk.h>
+#include <cynnl/vk/buffer.hpp>
+#include <cynnl/vk/context.hpp>
+
 #include "bc7_hints_spv.hpp"
 
 #include <algorithm>
@@ -24,48 +26,6 @@ struct GpuBc7HintPC {
     uint32_t channel_count;
     uint32_t reserved;
 };
-
-struct VkBufSimple {
-    VkBuffer buffer = VK_NULL_HANDLE;
-    VkDeviceMemory memory = VK_NULL_HANDLE;
-    VkDeviceSize size = 0;
-};
-
-uint32_t findMem(const VkPhysicalDeviceMemoryProperties& mp, uint32_t bits, VkMemoryPropertyFlags req) {
-    for (uint32_t i = 0; i < mp.memoryTypeCount; ++i) {
-        if ((bits & (1u << i)) && (mp.memoryTypes[i].propertyFlags & req) == req) return i;
-    }
-    return UINT32_MAX;
-}
-
-bool mkBuf(const VolkDeviceTable& dvk, VkDevice dev, const VkPhysicalDeviceMemoryProperties& mp, VkDeviceSize sz,
-           VkBufferUsageFlags usage, VkMemoryPropertyFlags flags, VkBufSimple& out) {
-    out.size = std::max<VkDeviceSize>(sz, 16);
-    VkBufferCreateInfo bci{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
-    bci.size = out.size;
-    bci.usage = usage;
-    bci.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
-    if (dvk.vkCreateBuffer(dev, &bci, nullptr, &out.buffer) != VK_SUCCESS) return false;
-    VkMemoryRequirements mr{};
-    dvk.vkGetBufferMemoryRequirements(dev, out.buffer, &mr);
-    uint32_t idx = findMem(mp, mr.memoryTypeBits, flags);
-    if (idx == UINT32_MAX) idx = findMem(mp, mr.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT);
-    if (idx == UINT32_MAX) { dvk.vkDestroyBuffer(dev, out.buffer, nullptr); out = {}; return false; }
-    VkMemoryAllocateInfo mai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
-    mai.allocationSize = mr.size;
-    mai.memoryTypeIndex = idx;
-    if (dvk.vkAllocateMemory(dev, &mai, nullptr, &out.memory) != VK_SUCCESS) {
-        dvk.vkDestroyBuffer(dev, out.buffer, nullptr); out = {}; return false;
-    }
-    dvk.vkBindBufferMemory(dev, out.buffer, out.memory, 0);
-    return true;
-}
-
-void rmBuf(const VolkDeviceTable& dvk, VkDevice dev, VkBufSimple& b) {
-    if (b.buffer) dvk.vkDestroyBuffer(dev, b.buffer, nullptr);
-    if (b.memory) dvk.vkFreeMemory(dev, b.memory, nullptr);
-    b = {};
-}
 
 } // namespace
 
@@ -96,7 +56,7 @@ bool computeBc7HintsGpuVulkan(
     for (auto pd : pds) {
         VkPhysicalDeviceProperties props{};
         vkGetPhysicalDeviceProperties(pd, &props);
-        if (props.apiVersion < VK_API_VERSION_1_2) continue;
+        if (props.apiVersion < VK_API_VERSION_1_3) continue;
         if (dev_filter && dev_filter[0] != '\0') {
             std::string dname = props.deviceName;
             std::string filt = dev_filter;
@@ -118,38 +78,41 @@ bool computeBc7HintsGpuVulkan(
     }
     if (phys == VK_NULL_HANDLE) { vkDestroyInstance(instance, nullptr); return false; }
 
+    VkPhysicalDeviceVulkan13Features feat13{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
+    feat13.synchronization2 = VK_TRUE;
+
     float prio = 1.0f;
     VkDeviceQueueCreateInfo qci{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
     qci.queueFamilyIndex = qfam;
     qci.queueCount = 1;
     qci.pQueuePriorities = &prio;
     VkDeviceCreateInfo dci{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
+    dci.pNext = &feat13;
     dci.queueCreateInfoCount = 1;
     dci.pQueueCreateInfos = &qci;
     VkDevice dev = VK_NULL_HANDLE;
     if (vkCreateDevice(phys, &dci, nullptr, &dev) != VK_SUCCESS) {
         vkDestroyInstance(instance, nullptr); return false;
     }
-    VolkDeviceTable dvk{};
-    volkLoadDeviceTable(&dvk, dev);
+
+    cynnl::vk::ExternalVkContext ext_ctx{instance, phys, dev, qfam, vkGetInstanceProcAddr};
+    auto ctx_res = cynnl::vk::VkContext::create(ext_ctx);
+    if (!ctx_res.ok()) {
+        vkDestroyDevice(dev, nullptr);
+        vkDestroyInstance(instance, nullptr);
+        return false;
+    }
+    const cynnl::vk::VkContext& ctx = ctx_res.value();
+    const auto& dvk = ctx.table();
 
     VkQueue queue = VK_NULL_HANDLE;
     dvk.vkGetDeviceQueue(dev, qfam, 0, &queue);
-    VkPhysicalDeviceMemoryProperties mp{};
-    vkGetPhysicalDeviceMemoryProperties(phys, &mp);
 
     VkCommandPoolCreateInfo cpci{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
     cpci.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
     cpci.queueFamilyIndex = qfam;
     VkCommandPool pool = VK_NULL_HANDLE;
     dvk.vkCreateCommandPool(dev, &cpci, nullptr, &pool);
-
-    VkCommandBufferAllocateInfo cbai{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
-    cbai.commandPool = pool;
-    cbai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
-    cbai.commandBufferCount = 1;
-    VkCommandBuffer cmd = VK_NULL_HANDLE;
-    dvk.vkAllocateCommandBuffers(dev, &cbai, &cmd);
 
     VkDescriptorSetLayoutBinding bindings[2]{};
     for (uint32_t i = 0; i < 2; ++i) {
@@ -205,81 +168,72 @@ bool computeBc7HintsGpuVulkan(
     dvk.vkAllocateDescriptorSets(dev, &dsai, &ds);
 
     const auto host_flags = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
-    const uint32_t max_blocks = ((prep.width + 3u) / 4u) * ((prep.height + 3u) / 4u);
+    out_table.entries.clear();
+    out_table.payload.clear();
 
-    VkBufSimple b_src{}, b_out{};
-    bool ok = mkBuf(dvk, dev, mp, prep.target_pixels.size() * sizeof(float), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, host_flags, b_src) &&
-              mkBuf(dvk, dev, mp, static_cast<VkDeviceSize>(max_blocks) * sizeof(uint32_t), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, host_flags, b_out);
+    bool ok = (pipe != VK_NULL_HANDLE);
+    for (uint32_t ti = 0; ok && ti < prep.texture_descs.size(); ++ti) {
+        const auto& td = prep.texture_descs[ti];
+        if (static_cast<DesktopFormat>(td.desktop_format) != DesktopFormat::BC7) continue;
 
-    if (ok && pipe != VK_NULL_HANDLE) {
-        out_table.entries.clear();
-        out_table.payload.clear();
+        for (uint32_t m = 0; ok && m < prep.num_mips; ++m) {
+            const auto& mi = prep.mips[m];
+            const uint32_t bx = (mi.width + 3u) / 4u;
+            const uint32_t by = (mi.height + 3u) / 4u;
+            const uint32_t num_blocks = bx * by;
+            const uint32_t words = (num_blocks + 3u) / 4u;
 
-        for (size_t ti = 0; ti < prep.texture_descs.size(); ++ti) {
-            const auto& td = prep.texture_descs[ti];
-            if (static_cast<DesktopFormat>(td.desktop_format) != DesktopFormat::BC7) continue;
-            for (uint32_t m = 0; m < prep.num_mips; ++m) {
-                const auto& mi = prep.mips[m];
-                const uint32_t bx = (mi.width + 3u) / 4u;
-                const uint32_t by = (mi.height + 3u) / 4u;
-                const size_t mip_floats = static_cast<size_t>(mi.width) * mi.height * prep.num_channels;
+            const VkDeviceSize src_bytes = static_cast<VkDeviceSize>(mi.width) * mi.height * prep.num_channels * sizeof(float);
+            const VkDeviceSize dst_bytes = static_cast<VkDeviceSize>(words) * sizeof(uint32_t);
 
-                void* p_src = nullptr;
-                dvk.vkMapMemory(dev, b_src.memory, 0, mip_floats * sizeof(float), 0, &p_src);
-                std::memcpy(p_src, prep.target_pixels.data() + mi.target_float_offset, mip_floats * sizeof(float));
-                dvk.vkUnmapMemory(dev, b_src.memory);
+            auto src_r = cynnl::vk::GpuBuffer::create(ctx, src_bytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, host_flags);
+            auto dst_r = cynnl::vk::GpuBuffer::create(ctx, dst_bytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, host_flags);
+            if (!src_r.ok() || !dst_r.ok()) {
+                ok = false;
+                break;
+            }
+            auto src_buf = std::move(src_r.value());
+            auto dst_buf = std::move(dst_r.value());
 
-                VkDescriptorBufferInfo dbis[2] = {
-                    {b_src.buffer, 0, VK_WHOLE_SIZE},
-                    {b_out.buffer, 0, VK_WHOLE_SIZE},
-                };
-                VkWriteDescriptorSet ws[2]{};
-                for (uint32_t i = 0; i < 2; ++i) {
-                    ws[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-                    ws[i].dstSet = ds;
-                    ws[i].dstBinding = i;
-                    ws[i].descriptorCount = 1;
-                    ws[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-                    ws[i].pBufferInfo = &dbis[i];
-                }
-                dvk.vkUpdateDescriptorSets(dev, 2, ws, 0, nullptr);
+            src_buf.uploadHost(prep.target_pixels.data() + mi.target_float_offset, src_bytes);
 
-                GpuBc7HintPC pc{};
-                pc.width = mi.width;
-                pc.height = mi.height;
-                pc.blocks_x = bx;
-                pc.blocks_y = by;
-                pc.src_channels = prep.num_channels;
-                pc.first_channel = td.first_channel;
-                pc.channel_count = td.channel_count;
+            VkDescriptorBufferInfo bis[2] = {
+                {src_buf.handle(), 0, VK_WHOLE_SIZE},
+                {dst_buf.handle(), 0, VK_WHOLE_SIZE},
+            };
+            VkWriteDescriptorSet ws[2]{};
+            for (uint32_t i = 0; i < 2; ++i) {
+                ws[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+                ws[i].dstSet = ds;
+                ws[i].dstBinding = i;
+                ws[i].descriptorCount = 1;
+                ws[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+                ws[i].pBufferInfo = &bis[i];
+            }
+            dvk.vkUpdateDescriptorSets(dev, 2, ws, 0, nullptr);
 
-                VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
-                bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-                dvk.vkBeginCommandBuffer(cmd, &bi);
+            GpuBc7HintPC pc{};
+            pc.width = mi.width;
+            pc.height = mi.height;
+            pc.blocks_x = bx;
+            pc.blocks_y = by;
+            pc.src_channels = prep.num_channels;
+            pc.first_channel = td.first_channel;
+            pc.channel_count = td.channel_count;
+
+            ok = cynnl::vk::submitOneShot(ctx, queue, pool, [&](VkCommandBuffer cmd) {
                 dvk.vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipe);
                 dvk.vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pl, 0, 1, &ds, 0, nullptr);
                 dvk.vkCmdPushConstants(cmd, pl, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), &pc);
                 dvk.vkCmdDispatch(cmd, (bx + 7u) / 8u, (by + 7u) / 8u, 1u);
-                dvk.vkEndCommandBuffer(cmd);
+            }).ok();
 
-                VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
-                si.commandBufferCount = 1;
-                si.pCommandBuffers = &cmd;
-                dvk.vkQueueSubmit(queue, 1, &si, VK_NULL_HANDLE);
-                dvk.vkQueueWaitIdle(queue);
+            if (ok) {
+                std::vector<uint8_t> raw(static_cast<size_t>(dst_bytes));
+                dst_buf.downloadHost(raw.data(), dst_bytes);
 
-                const uint32_t num_blk = bx * by;
-                std::vector<uint32_t> tmp(num_blk);
-                void* p_out = nullptr;
-                dvk.vkMapMemory(dev, b_out.memory, 0, num_blk * sizeof(uint32_t), 0, &p_out);
-                std::memcpy(tmp.data(), p_out, num_blk * sizeof(uint32_t));
-                dvk.vkUnmapMemory(dev, b_out.memory);
-
-                const uint32_t aligned_off = alignUp(static_cast<uint32_t>(out_table.payload.size()), kSectionAlign);
-                out_table.payload.resize(aligned_off + num_blk, 0u);
-                for (uint32_t i = 0; i < num_blk; ++i) {
-                    out_table.payload[aligned_off + i] = static_cast<uint8_t>(tmp[i] & 0xFFu);
-                }
+                const uint32_t aligned_off = static_cast<uint32_t>((out_table.payload.size() + 3u) & ~3u);
+                out_table.payload.resize(aligned_off, 0xFFu);
 
                 CntcBc7HintEntry entry{};
                 entry.texture_index = static_cast<uint16_t>(ti);
@@ -288,19 +242,17 @@ bool computeBc7HintsGpuVulkan(
                 entry.blocks_y = by;
                 entry.byte_offset = aligned_off;
                 out_table.entries.push_back(entry);
+
+                out_table.payload.insert(out_table.payload.end(), raw.begin(), raw.begin() + num_blocks);
             }
         }
-    } else {
-        ok = false;
     }
 
-    rmBuf(dvk, dev, b_src);
-    rmBuf(dvk, dev, b_out);
     dvk.vkDestroyPipeline(dev, pipe, nullptr);
-    dvk.vkDestroyShaderModule(dev, sm, nullptr);
     dvk.vkDestroyPipelineLayout(dev, pl, nullptr);
     dvk.vkDestroyDescriptorPool(dev, dpool, nullptr);
     dvk.vkDestroyDescriptorSetLayout(dev, dsl, nullptr);
+    dvk.vkDestroyShaderModule(dev, sm, nullptr);
     dvk.vkDestroyCommandPool(dev, pool, nullptr);
     dvk.vkDestroyDevice(dev, nullptr);
     vkDestroyInstance(instance, nullptr);

@@ -1,101 +1,184 @@
-// CyNTC - Modes B & C: Fused 1-Pass Async Tile/Mip Decompression
-//   Latent -> MLP (registers/groupshared) -> BC1..BC7 or ASTC 4x4 / ASTC 6x6
+// CyNTC - Modes B & C: Fused 1-Pass Multi-Output Async Tile/Mip Decompression (FP16 / DP4a)
+//   Latent -> CyNNL MLP (evaluated ONCE for all 1..16 channels) -> 1..4 parallel BCn/ASTC outputs!
+// Supports dynamic output resolution upscaling (auto-disabling BCH7 hints when scaled).
 // Zero intermediate RGBA texture in VRAM.
 // License: MIT (Clean-Room)
 
 module cyntc_tile_decode_encode;
 
+import cynnl;
 import cyntc_types;
 import cyntc_grid;
-import cyntc_mlp_backend;
 import cyntc_bcn;
 import cyntc_astc;
 
+// Compact per-output descriptor (16 bytes x 4 = 64 bytes)
+struct TileOutputDesc {
+    uint packed_meta;           // [0..7]=first_ch, [8..15]=ch_count, [16..23]=color_space, [24..31]=target_format
+    uint hints_info;            // bit31=use_bc7_hints, [0..30]=hints_mip_byte_offset
+    uint dst_block_xy;          // [0..15]=dst_block_offset_x, [16..31]=dst_block_offset_y
+    uint dst_row_stride_blocks;
+};
+
+// Total 112 bytes <= 128-byte guaranteed Vulkan push constant limit
 struct TileDecodeEncodePC {
-    int  tile_origin_px_x;     // Signed pixel origin in mip space (supports negative border offset)
+    int  tile_origin_px_x;      // Signed pixel origin in target space (supports negative border offset)
     int  tile_origin_px_y;
-    uint tile_blocks_x;        // Number of blocks (4x4 or 6x6) to produce along X
-    uint tile_blocks_y;        // Number of blocks (4x4 or 6x6) to produce along Y
-    uint dst_block_offset_x;   // Destination block offset in output cache/mip buffer
-    uint dst_block_offset_y;
-    uint dst_row_stride_blocks;// Row stride in blocks in gOutBlocks
+    uint tile_blocks_x;         // Number of blocks (4x4 or 6x6) to produce along X
+    uint tile_blocks_y;         // Number of blocks (4x4 or 6x6) to produce along Y
     uint mip_level;
-    uint mip_width;
-    uint mip_height;
-    uint first_channel;        // First channel of the logical texture inside the .cntc tensor
-    uint channel_count;        // 1..4 channels
-    uint color_space;          // 0=Linear, 1=sRGB, 2=NormalXY, 3=HDR_Log
-    uint target_format;        // CYNTC_FMT_BC1..BC7 or CYNTC_FMT_ASTC_4x4 / CYNTC_FMT_ASTC_6x6
-    uint use_bc7_hints;        // 0=fast GPU mode, 1=read 1-byte/block hint from gBc7Hints
-    uint hints_mip_byte_offset;// Byte offset of this mip inside gBc7Hints
-    uint mip_blocks_x;         // Width of this mip in blocks (for hint lookup)
-    uint reserved;
+    uint target_width;          // Target decode resolution (native mip or dynamic upscale)
+    uint target_height;
+    uint mip_blocks_x;          // Native mip width in blocks (for BCH7 hint lookup)
+    uint output_count;          // 1..4 simultaneous logical outputs
+    uint reserved0;
+    uint reserved1;
+    uint reserved2;
+    TileOutputDesc outputs[4];
 };
 
 [[vk::push_constant]]
 ConstantBuffer<TileDecodeEncodePC> pc;
 
-[[vk::binding(0, 0)]] ConstantBuffer<CntcGpuAssetInfo>      gAsset;
-[[vk::binding(1, 0)]] StructuredBuffer<CntcMipGridDesc>     gMipGrids;
-[[vk::binding(2, 0)]] StructuredBuffer<CntcGpuMlpHeader>    gMlpHeaders;
-[[vk::binding(3, 0)]] ByteAddressBuffer                     gMlpPayload;
-[[vk::binding(4, 0)]] ByteAddressBuffer                     gLatentBuf;
-[[vk::binding(5, 0)]] StructuredBuffer<CntcChannelNorm>     gChannelNorms;
-[[vk::binding(6, 0)]] ByteAddressBuffer                     gBc7Hints;
-[[vk::binding(7, 0)]] RWByteAddressBuffer                   gOutBlocks;
+[[vk::binding(0, 0)]]  ConstantBuffer<CntcGpuAssetInfo>      gAsset;
+[[vk::binding(1, 0)]]  StructuredBuffer<CntcMipGridDesc>     gMipGrids;
+[[vk::binding(2, 0)]]  StructuredBuffer<CynnlLayerDesc>      gLayers;
+[[vk::binding(3, 0)]]  ByteAddressBuffer                     gFp16Params;
+[[vk::binding(4, 0)]]  ByteAddressBuffer                     gLatentBuf;
+[[vk::binding(5, 0)]]  StructuredBuffer<CntcChannelNorm>     gChannelNorms;
+[[vk::binding(6, 0)]]  ByteAddressBuffer                     gBc7Hints;
+[[vk::binding(7, 0)]]  RWByteAddressBuffer                   gOutBlocks0;
+[[vk::binding(8, 0)]]  ByteAddressBuffer                     gInt8Weights;
+[[vk::binding(9, 0)]]  StructuredBuffer<float>               gInt8Scales;
+[[vk::binding(10, 0)]] StructuredBuffer<float>               gMlpFloatParams;
+[[vk::binding(11, 0)]] RWByteAddressBuffer                   gOutBlocks1;
+[[vk::binding(12, 0)]] RWByteAddressBuffer                   gOutBlocks2;
+[[vk::binding(13, 0)]] RWByteAddressBuffer                   gOutBlocks3;
 
-// 4 blocks (2x2 of 4x4) x 16 pixels x float4 = 1024 bytes groupshared
-groupshared float4 sBlockPixels[4][16];
-// 1 block of 6x6 ASTC = 36 pixels x float4 = 576 bytes groupshared
-groupshared float4 sAstc6x6Pixels[36];
+// 4 blocks (2x2 of 4x4) x 16 pixels x 16 channels in FP16 = 2048 bytes groupshared
+groupshared half sBlockCh[4][16][16];
+// 1 block of 6x6 ASTC = 36 pixels x 16 channels in FP16 = 1152 bytes groupshared
+groupshared half sAstc6x6Ch[36][16];
 
 float logToHdr(float v) {
     return max(exp2(v) - 1.0, 0.0);
 }
 
-uint readHintByte(int blockX, int blockY) {
-    if (pc.use_bc7_hints == 0u) {
+void storeOut2(uint outIdx, uint byteOff, uint2 val) {
+    if (outIdx == 0u) gOutBlocks0.Store2(byteOff, val);
+    else if (outIdx == 1u) gOutBlocks1.Store2(byteOff, val);
+    else if (outIdx == 2u) gOutBlocks2.Store2(byteOff, val);
+    else gOutBlocks3.Store2(byteOff, val);
+}
+
+void storeOut4(uint outIdx, uint byteOff, uint4 val) {
+    if (outIdx == 0u) gOutBlocks0.Store4(byteOff, val);
+    else if (outIdx == 1u) gOutBlocks1.Store4(byteOff, val);
+    else if (outIdx == 2u) gOutBlocks2.Store4(byteOff, val);
+    else gOutBlocks3.Store4(byteOff, val);
+}
+
+uint readHintByte(uint hintsInfo, int blockX, int blockY) {
+    if ((hintsInfo & 0x80000000u) == 0u) {
         return 0xFFu;
     }
-    uint mipBlocksY = (pc.mip_height + 3u) >> 2u;
+    uint hintsOff = hintsInfo & 0x7FFFFFFFu;
+    uint mipBlocksY = (pc.target_height + 3u) >> 2u;
     uint bx = uint(clamp(blockX, 0, int(pc.mip_blocks_x) - 1));
     uint by = uint(clamp(blockY, 0, int(mipBlocksY) - 1));
-    uint byteIdx = pc.hints_mip_byte_offset + by * pc.mip_blocks_x + bx;
+    uint byteIdx = hintsOff + by * pc.mip_blocks_x + bx;
     uint word = gBc7Hints.Load(byteIdx & ~3u);
     return (word >> ((byteIdx & 3u) * 8u)) & 0xFFu;
 }
 
-float4 evalPixelRgba<TBackend : ICyntcMlpBackend>(int pxSigned, int pySigned) {
-    int px = clamp(pxSigned, 0, int(pc.mip_width) - 1);
-    int py = clamp(pySigned, 0, int(pc.mip_height) - 1);
+void evalPixelAllChannels(int pxSigned, int pySigned, bool useDp4a, out float outCh[CYNTC_MAX_OUT_DIM]) {
+    int px = clamp(pxSigned, 0, int(pc.target_width) - 1);
+    int py = clamp(pySigned, 0, int(pc.target_height) - 1);
     float2 uv = float2(
-        (float(px) + 0.5) / float(pc.mip_width),
-        (float(py) + 0.5) / float(pc.mip_height));
+        (float(px) + 0.5) / float(pc.target_width),
+        (float(py) + 0.5) / float(pc.target_height));
 
-    float inputVec[CYNTC_MAX_HIDDEN_DIM];
-    cyntcBuildMlpInput(gAsset, gMipGrids, gLatentBuf, pc.mip_level, uv.x, uv.y, inputVec);
+    float smallIn[CYNTC_MAX_HIDDEN_DIM];
+    cyntcBuildMlpInput(gAsset, gMipGrids, gLatentBuf, pc.mip_level, uv.x, uv.y, smallIn);
 
-    float outCh[CYNTC_MAX_OUT_DIM];
-    CntcGpuMlpHeader mlp = gMlpHeaders[gAsset.mlp_id];
-    TBackend.evalPixel(mlp, gMlpPayload, inputVec, outCh);
+    float buf[CYNNL_MAX_HIDDEN];
+    for (uint i = 0u; i < CYNTC_MAX_HIDDEN_DIM; ++i) buf[i] = smallIn[i];
+    for (uint i = CYNTC_MAX_HIDDEN_DIM; i < CYNNL_MAX_HIDDEN; ++i) buf[i] = 0.0;
 
-    float vals[4] = { 0.0, 0.0, 0.0, 1.0 };
-    for (uint lc = 0; lc < pc.channel_count && lc < 4u; ++lc) {
-        uint gc = pc.first_channel + lc;
-        float v = outCh[gc];
-        if (gAsset.apply_denorm != 0u) {
-            CntcChannelNorm cn = gChannelNorms[gc];
+    if (useDp4a && gAsset.weight_format != CYNTC_WEIGHT_FP16) {
+        cynnlMlpEvalDp4a(
+            gAsset.num_layers, 0u, 0u, 0u,
+            gLayers, gInt8Weights, gInt8Scales, gMlpFloatParams,
+            cyntcDefaultActParams(), buf);
+    } else {
+        cynnlMlpEvalFp16(
+            gAsset.num_layers, 0u,
+            gLayers, gFp16Params, cyntcDefaultActParams(), buf);
+    }
+
+    for (uint c = 0u; c < CYNTC_MAX_OUT_DIM; ++c) {
+        float v = (c < gAsset.num_channels) ? buf[c] : 0.0;
+        if (c < gAsset.num_channels && gAsset.apply_denorm != 0u) {
+            CntcChannelNorm cn = gChannelNorms[c];
             v = v * cn.scale + cn.bias;
         }
-        if (pc.color_space == 3u) {
-            v = logToHdr(v);
-        }
-        vals[lc] = v;
+        outCh[c] = v;
     }
-    return float4(vals[0], vals[1], vals[2], vals[3]);
 }
 
-void runTile4x4<TBackend : ICyntcMlpBackend>(uint3 gid, uint3 ltid) {
+void encodeBlock4x4Output(uint outIdx, uint subBlock, uint localBlkX, uint localBlkY) {
+    TileOutputDesc od = pc.outputs[outIdx];
+    uint firstCh  = od.packed_meta & 0xFFu;
+    uint chCount  = (od.packed_meta >> 8u) & 0xFFu;
+    uint cs       = (od.packed_meta >> 16u) & 0xFFu;
+    uint fmt      = (od.packed_meta >> 24u) & 0xFFu;
+    uint dstOffX  = od.dst_block_xy & 0xFFFFu;
+    uint dstOffY  = (od.dst_block_xy >> 16u) & 0xFFFFu;
+
+    float4 blkPx[16];
+    for (uint i = 0u; i < 16u; ++i) {
+        float vals[4] = { 0.0, 0.0, 0.0, 1.0 };
+        for (uint lc = 0u; lc < chCount && lc < 4u; ++lc) {
+            float v = float(sBlockCh[subBlock][i][firstCh + lc]);
+            if (cs == 3u) v = logToHdr(v);
+            vals[lc] = v;
+        }
+        blkPx[i] = float4(vals[0], vals[1], vals[2], vals[3]);
+    }
+
+    uint dstBlkX = dstOffX + localBlkX;
+    uint dstBlkY = dstOffY + localBlkY;
+    uint dstLinearBlk = dstBlkY * od.dst_row_stride_blocks + dstBlkX;
+
+    if (fmt == CYNTC_FMT_BC1) {
+        float3 rgb[16];
+        for (uint i = 0u; i < 16u; ++i) rgb[i] = blkPx[i].xyz;
+        storeOut2(outIdx, dstLinearBlk * 8u, encodeBc1Block(rgb));
+    } else if (fmt == CYNTC_FMT_BC4) {
+        float r[16];
+        for (uint i = 0u; i < 16u; ++i) r[i] = blkPx[i].x;
+        storeOut2(outIdx, dstLinearBlk * 8u, encodeBc4Block(r));
+    } else if (fmt == CYNTC_FMT_BC3) {
+        storeOut4(outIdx, dstLinearBlk * 16u, encodeBc3Block(blkPx));
+    } else if (fmt == CYNTC_FMT_BC5) {
+        float2 rg[16];
+        for (uint i = 0u; i < 16u; ++i) rg[i] = blkPx[i].xy;
+        storeOut4(outIdx, dstLinearBlk * 16u, encodeBc5Block(rg));
+    } else if (fmt == CYNTC_FMT_BC6H) {
+        float3 rgb[16];
+        for (uint i = 0u; i < 16u; ++i) rgb[i] = blkPx[i].xyz;
+        storeOut4(outIdx, dstLinearBlk * 16u, encodeBc6hBlock(rgb));
+    } else if (fmt == CYNTC_FMT_ASTC_4x4) {
+        storeOut4(outIdx, dstLinearBlk * 16u, encodeAstc4x4Block(blkPx));
+    } else {
+        int mipBlkX = (pc.tile_origin_px_x + int(localBlkX * 4u)) >> 2;
+        int mipBlkY = (pc.tile_origin_px_y + int(localBlkY * 4u)) >> 2;
+        uint hint = readHintByte(od.hints_info, mipBlkX, mipBlkY);
+        storeOut4(outIdx, dstLinearBlk * 16u, encodeBc7Block(blkPx, hint));
+    }
+}
+
+void runTile4x4(uint3 gid, uint3 ltid, bool useDp4a) {
     uint tilePxW = pc.tile_blocks_x * 4u;
     uint tilePxH = pc.tile_blocks_y * 4u;
 
@@ -104,105 +187,95 @@ void runTile4x4<TBackend : ICyntcMlpBackend>(uint3 gid, uint3 ltid) {
     uint subBlock  = subBlockY * 2u + subBlockX;
     uint lane16    = (ltid.y & 3u) * 4u + (ltid.x & 3u);
 
-    float4 rgba = float4(0.0, 0.0, 0.0, 1.0);
+    float ch[CYNTC_MAX_OUT_DIM];
     if (gid.x < tilePxW && gid.y < tilePxH) {
-        rgba = evalPixelRgba<TBackend>(pc.tile_origin_px_x + int(gid.x), pc.tile_origin_px_y + int(gid.y));
+        evalPixelAllChannels(pc.tile_origin_px_x + int(gid.x), pc.tile_origin_px_y + int(gid.y), useDp4a, ch);
+    } else {
+        for (uint c = 0u; c < CYNTC_MAX_OUT_DIM; ++c) ch[c] = 0.0;
     }
-    sBlockPixels[subBlock][lane16] = rgba;
+    for (uint c = 0u; c < gAsset.num_channels; ++c) {
+        sBlockCh[subBlock][lane16][c] = half(ch[c]);
+    }
 
     GroupMemoryBarrierWithGroupSync();
 
-    if (lane16 == 0u) {
+    // Parallel multi-output encoding: lanes 0..(output_count-1) encode all 1..4 PBR textures simultaneously!
+    if (lane16 < pc.output_count) {
         uint localBlkX = gid.x >> 2u;
         uint localBlkY = gid.y >> 2u;
-        if (localBlkX >= pc.tile_blocks_x || localBlkY >= pc.tile_blocks_y) {
-            return;
-        }
-
-        float4 blkPx[16];
-        for (uint i = 0; i < 16u; ++i) {
-            blkPx[i] = sBlockPixels[subBlock][i];
-        }
-
-        uint dstBlkX = pc.dst_block_offset_x + localBlkX;
-        uint dstBlkY = pc.dst_block_offset_y + localBlkY;
-        uint dstLinearBlk = dstBlkY * pc.dst_row_stride_blocks + dstBlkX;
-
-        if (pc.target_format == CYNTC_FMT_BC1) {
-            float3 rgb[16];
-            for (uint i = 0; i < 16u; ++i) rgb[i] = blkPx[i].xyz;
-            gOutBlocks.Store2(dstLinearBlk * 8u, encodeBc1Block(rgb));
-        } else if (pc.target_format == CYNTC_FMT_BC4) {
-            float r[16];
-            for (uint i = 0; i < 16u; ++i) r[i] = blkPx[i].x;
-            gOutBlocks.Store2(dstLinearBlk * 8u, encodeBc4Block(r));
-        } else if (pc.target_format == CYNTC_FMT_BC3) {
-            gOutBlocks.Store4(dstLinearBlk * 16u, encodeBc3Block(blkPx));
-        } else if (pc.target_format == CYNTC_FMT_BC5) {
-            float2 rg[16];
-            for (uint i = 0; i < 16u; ++i) rg[i] = blkPx[i].xy;
-            gOutBlocks.Store4(dstLinearBlk * 16u, encodeBc5Block(rg));
-        } else if (pc.target_format == CYNTC_FMT_BC6H) {
-            float3 rgb[16];
-            for (uint i = 0; i < 16u; ++i) rgb[i] = blkPx[i].xyz;
-            gOutBlocks.Store4(dstLinearBlk * 16u, encodeBc6hBlock(rgb));
-        } else if (pc.target_format == CYNTC_FMT_ASTC_4x4) {
-            gOutBlocks.Store4(dstLinearBlk * 16u, encodeAstc4x4Block(blkPx));
-        } else {
-            int mipBlkX = (pc.tile_origin_px_x + int(localBlkX * 4u)) >> 2;
-            int mipBlkY = (pc.tile_origin_px_y + int(localBlkY * 4u)) >> 2;
-            uint hint = readHintByte(mipBlkX, mipBlkY);
-            gOutBlocks.Store4(dstLinearBlk * 16u, encodeBc7Block(blkPx, hint));
+        if (localBlkX < pc.tile_blocks_x && localBlkY < pc.tile_blocks_y) {
+            encodeBlock4x4Output(lane16, subBlock, localBlkX, localBlkY);
         }
     }
 }
 
-void runTileAstc6x6<TBackend : ICyntcMlpBackend>(uint3 groupId, uint3 ltid) {
+void runTileAstc6x6(uint3 groupId, uint3 ltid, bool useDp4a) {
     uint localBlkX = groupId.x;
     uint localBlkY = groupId.y;
     if (localBlkX >= pc.tile_blocks_x || localBlkY >= pc.tile_blocks_y) {
         return;
     }
 
-    int px = pc.tile_origin_px_x + int(localBlkX * 6u + ltid.x);
-    int py = pc.tile_origin_px_y + int(localBlkY * 6u + ltid.y);
-    uint idx36 = ltid.y * 6u + ltid.x;
-    sAstc6x6Pixels[idx36] = evalPixelRgba<TBackend>(px, py);
+    uint lx = ltid.x;
+    uint ly = ltid.y;
+    uint flatLane = ly * 6u + lx;
+    if (lx < 6u && ly < 6u) {
+        int px = pc.tile_origin_px_x + int(localBlkX * 6u + lx);
+        int py = pc.tile_origin_px_y + int(localBlkY * 6u + ly);
+        float ch[CYNTC_MAX_OUT_DIM];
+        evalPixelAllChannels(px, py, useDp4a, ch);
+        for (uint c = 0u; c < gAsset.num_channels; ++c) {
+            sAstc6x6Ch[flatLane][c] = half(ch[c]);
+        }
+    }
 
     GroupMemoryBarrierWithGroupSync();
 
-    if (idx36 == 0u) {
+    if (flatLane < pc.output_count) {
+        TileOutputDesc od = pc.outputs[flatLane];
+        uint firstCh = od.packed_meta & 0xFFu;
+        uint chCount = (od.packed_meta >> 8u) & 0xFFu;
+        uint cs      = (od.packed_meta >> 16u) & 0xFFu;
+        uint dstOffX = od.dst_block_xy & 0xFFFFu;
+        uint dstOffY = (od.dst_block_xy >> 16u) & 0xFFFFu;
+
         float4 blkPx[36];
-        for (uint i = 0; i < 36u; ++i) {
-            blkPx[i] = sAstc6x6Pixels[i];
+        for (uint i = 0u; i < 36u; ++i) {
+            float vals[4] = { 0.0, 0.0, 0.0, 1.0 };
+            for (uint lc = 0u; lc < chCount && lc < 4u; ++lc) {
+                float v = float(sAstc6x6Ch[i][firstCh + lc]);
+                if (cs == 3u) v = logToHdr(v);
+                vals[lc] = v;
+            }
+            blkPx[i] = float4(vals[0], vals[1], vals[2], vals[3]);
         }
-        uint dstBlkX = pc.dst_block_offset_x + localBlkX;
-        uint dstBlkY = pc.dst_block_offset_y + localBlkY;
-        uint dstLinearBlk = dstBlkY * pc.dst_row_stride_blocks + dstBlkX;
-        gOutBlocks.Store4(dstLinearBlk * 16u, encodeAstc6x6Block(blkPx));
+        uint dstBlkX = dstOffX + localBlkX;
+        uint dstBlkY = dstOffY + localBlkY;
+        uint dstLinearBlk = dstBlkY * od.dst_row_stride_blocks + dstBlkX;
+        storeOut4(flatLane, dstLinearBlk * 16u, encodeAstc6x6Block(blkPx));
     }
 }
 
 [shader("compute")]
 [numthreads(8, 8, 1)]
 public void mainTileBcnFp16(uint3 gid : SV_DispatchThreadID, uint3 ltid : SV_GroupThreadID) {
-    runTile4x4<CyntcFp16Backend>(gid, ltid);
+    runTile4x4(gid, ltid, false);
 }
 
 [shader("compute")]
 [numthreads(8, 8, 1)]
 public void mainTileBcnDp4a(uint3 gid : SV_DispatchThreadID, uint3 ltid : SV_GroupThreadID) {
-    runTile4x4<CyntcDp4aBackend>(gid, ltid);
+    runTile4x4(gid, ltid, true);
 }
 
 [shader("compute")]
 [numthreads(6, 6, 1)]
 public void mainTileAstc6x6Fp16(uint3 groupId : SV_GroupID, uint3 ltid : SV_GroupThreadID) {
-    runTileAstc6x6<CyntcFp16Backend>(groupId, ltid);
+    runTileAstc6x6(groupId, ltid, false);
 }
 
 [shader("compute")]
 [numthreads(6, 6, 1)]
 public void mainTileAstc6x6Dp4a(uint3 groupId : SV_GroupID, uint3 ltid : SV_GroupThreadID) {
-    runTileAstc6x6<CyntcDp4aBackend>(groupId, ltid);
+    runTileAstc6x6(groupId, ltid, true);
 }

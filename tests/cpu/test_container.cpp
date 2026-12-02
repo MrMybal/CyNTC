@@ -101,4 +101,24 @@ TEST_CASE("CNTC container binary round-trip, alignment, shared MLP bank, and CRC
     cyntc::CntcAsset bad{};
     const auto bad_des = cyntc::deserializeAsset(bytes.data(), bytes.size(), bad);
     CHECK_FALSE(bad_des.ok);
+
+    // Test MIT LZ77 lossless per-chunk compression round-trip
+    asset.header.flags |= cyntc::kFileFlagCompressedChunks;
+    // Give latent_data a realistic compressible pattern
+    for (size_t i = 0; i < asset.latent_data.size(); ++i) {
+        asset.latent_data[i] = static_cast<uint8_t>((i / 8u) % 16u);
+    }
+    std::vector<uint8_t> raw_bytes, comp_bytes;
+    asset.header.flags &= ~cyntc::kFileFlagCompressedChunks;
+    REQUIRE(cyntc::serializeAsset(asset, raw_bytes).ok);
+    asset.header.flags |= cyntc::kFileFlagCompressedChunks;
+    REQUIRE(cyntc::serializeAsset(asset, comp_bytes).ok);
+    CHECK(comp_bytes.size() < raw_bytes.size());
+
+    cyntc::CntcAsset loaded_comp{};
+    REQUIRE(cyntc::deserializeAsset(comp_bytes.data(), comp_bytes.size(), loaded_comp).ok);
+    CHECK(loaded_comp.latent_data == asset.latent_data);
+    CHECK(loaded_comp.mlp_payload == asset.mlp_payload);
+    CHECK(loaded_comp.extra_chunks.size() == 1);
+    CHECK(loaded_comp.extra_chunks[0].data == asset.extra_chunks[0].data);
 }

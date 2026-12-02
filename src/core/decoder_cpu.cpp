@@ -1,41 +1,40 @@
 #include <cyntc/core/decoder_cpu.hpp>
 
+#include <cynnl/core/mlp.hpp>
+#include <cynnl/core/types.hpp>
+
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <vector>
 
 namespace cyntc {
 
 namespace {
+
+constexpr float kCyntcLeakyAlpha = 0.1f;
+
+inline cynnl::Activation toCynnlActivation(ActivationType act) noexcept {
+    return (act == ActivationType::LeakyReLU)
+        ? cynnl::Activation::LeakyReLU
+        : cynnl::Activation::HardSwish;
+}
 
 inline float triSigned(float x) noexcept {
     const float f = x - std::floor(x);
     return 1.0f - 4.0f * std::fabs(f - 0.5f);
 }
 
-inline float evalActivation(float x, ActivationType act) noexcept {
-    if (act == ActivationType::LeakyReLU) {
-        return (x >= 0.0f) ? x : (0.1f * x);
-    }
-    // Hard-Swish: x * clamp(x + 3, 0, 6) / 6
-    const float t = std::clamp(x + 3.0f, 0.0f, 6.0f);
-    return x * (t * (1.0f / 6.0f));
-}
-
-inline float roundHalf(float x) noexcept {
-    return halfToFloat(floatToHalf(x));
-}
-
-inline int8_t quantizeInt8(float x, float inv_scale) noexcept {
-    const float scaled = std::clamp(x * inv_scale, -127.0f, 127.0f);
-    return static_cast<int8_t>(std::lrintf(scaled));
+inline int8_t quantizeInt8Sym(float x, float inv_scale) noexcept {
+    const float scaled = std::clamp(std::round(x * inv_scale), -127.0f, 127.0f);
+    return static_cast<int8_t>(scaled);
 }
 
 inline float readLatentElem(const uint8_t* base, uint32_t idx, LatentFormat fmt) noexcept {
     if (fmt == LatentFormat::Float16) {
         uint16_t h = 0;
         std::memcpy(&h, base + idx * 2u, sizeof(uint16_t));
-        return halfToFloat(h);
+        return cynnl::halfBitsToFloat(h);
     }
     const int8_t q = static_cast<int8_t>(base[idx]);
     return static_cast<float>(q) * (1.0f / 127.0f);
@@ -82,35 +81,133 @@ void sampleGridBilinear(
     }
 }
 
+void applyChannelDenorm(const CntcAsset& asset, float* channels) noexcept {
+    const uint32_t nc = asset.header.num_channels;
+    for (const auto& t : asset.textures) {
+        for (uint32_t lc = 0; lc < t.channel_count && lc < 4u; ++lc) {
+            const uint32_t gc = t.first_channel + lc;
+            if (gc < nc) {
+                channels[gc] = channels[gc] * t.channel_scale[lc] + t.channel_bias[lc];
+            }
+        }
+    }
+}
+
+// Build a CyNNL CpuMlp + unpacked float/INT8 parameter buffers from a CntcMlpHeader (when dims match CyNNL).
+bool tryBuildCynnlMlp(
+    const CntcAsset& asset,
+    const CntcMlpHeader& mlp,
+    cynnl::CpuMlp& out_mlp,
+    std::vector<float>& out_params,
+    cynnl::QuantizedMlpWeights& out_quant) {
+    if (mlp.num_layers < 2u || mlp.num_layers > kMaxLayers) {
+        return false;
+    }
+    const uint32_t hidden_w = mlp.layer_dims[1];
+    for (uint32_t l = 1u; l + 1u < mlp.num_layers; ++l) {
+        if (mlp.layer_dims[l + 1u] != hidden_w) {
+            return false;
+        }
+    }
+
+    cynnl::MlpConfig mcfg{};
+    mcfg.hiddenWidth = hidden_w;
+    mcfg.hiddenLayers = mlp.num_layers - 1u;
+    mcfg.outputDim = mlp.layer_dims[mlp.num_layers];
+    mcfg.hiddenActivation = toCynnlActivation(static_cast<ActivationType>(mlp.activation));
+    mcfg.outputActivation = cynnl::Activation::None;
+    mcfg.leakyReluAlpha = kCyntcLeakyAlpha;
+    mcfg.useBias = true;
+
+    auto res = cynnl::CpuMlp::create(mlp.layer_dims[0], mcfg, 1u);
+    if (!res.ok()) {
+        return false;
+    }
+    out_mlp = std::move(res.value());
+    out_params.resize(out_mlp.paramsPerNetwork(), 0.0f);
+
+    const uint8_t* mlp_base = asset.mlp_payload.data() + mlp.data_offset;
+    const auto wfmt = static_cast<WeightFormat>(mlp.weight_format);
+    CntcLayerMeta metas[kMaxLayers]{};
+    std::memcpy(metas, mlp_base, sizeof(metas));
+
+    out_quant.weights.clear();
+    out_quant.scales.clear();
+    out_quant.biases.clear();
+
+    const auto layers = out_mlp.layers();
+    for (uint32_t l = 0; l < mlp.num_layers; ++l) {
+        const auto& lay = layers[l];
+        const auto& meta = metas[l];
+        const uint8_t* w_ptr = mlp_base + meta.weights_offset;
+        const float* scales = reinterpret_cast<const float*>(mlp_base + meta.scales_offset);
+        const float* biases = reinterpret_cast<const float*>(mlp_base + meta.biases_offset);
+
+        for (uint32_t o = 0; o < lay.outDim; ++o) {
+            const float ws = scales[o];
+            for (uint32_t k = 0; k < lay.inDim; ++k) {
+                float w = 0.0f;
+                if (wfmt == WeightFormat::Float16) {
+                    uint16_t hw = 0;
+                    std::memcpy(&hw, w_ptr + (o * lay.inDim + k) * 2u, sizeof(uint16_t));
+                    w = cynnl::halfBitsToFloat(hw);
+                } else {
+                    const int8_t qi = static_cast<int8_t>(w_ptr[o * lay.inDim + k]);
+                    out_quant.weights.push_back(qi);
+                    w = static_cast<float>(qi) * ws;
+                }
+                out_params[lay.weightOffset + o * lay.inDim + k] = w;
+            }
+            out_params[lay.biasOffset + o] = biases[o];
+            if (wfmt == WeightFormat::Int8PerRow) {
+                out_quant.scales.push_back(ws);
+                out_quant.biases.push_back(biases[o]);
+            }
+        }
+    }
+
+    if (wfmt == WeightFormat::Int8PerRow) {
+        out_quant.weightsPerNetwork = static_cast<uint32_t>(out_quant.weights.size());
+        out_quant.scalesPerNetwork = static_cast<uint32_t>(out_quant.scales.size());
+        out_quant.biasesPerNetwork = static_cast<uint32_t>(out_quant.biases.size());
+    }
+    return true;
+}
+
 } // namespace
 
 void computePositionalEncoding(
     float fx, float fy, float lod_norm, uint32_t pos_dims, float* out_pos) noexcept {
+    // Strictly sub-Nyquist multi-scale triangle waves (matches cyntc_grid.slang exactly)
     const float lod_s = 2.0f * lod_norm - 1.0f;
     if (pos_dims >= 8) {
-        out_pos[0] = triSigned(fx);
-        out_pos[1] = triSigned(fx + 0.25f);
-        out_pos[2] = triSigned(fy);
-        out_pos[3] = triSigned(fy + 0.25f);
         if (pos_dims == 8) {
-            out_pos[4] = triSigned(fx * 2.0f);
-            out_pos[5] = triSigned(fy * 2.0f);
+            out_pos[0] = triSigned(fx * 0.5f);
+            out_pos[1] = triSigned(fx * 0.5f + 0.25f);
+            out_pos[2] = triSigned(fy * 0.5f);
+            out_pos[3] = triSigned(fy * 0.5f + 0.25f);
+            out_pos[4] = triSigned(fx);
+            out_pos[5] = triSigned(fy);
             out_pos[6] = lod_s;
             out_pos[7] = lod_s * lod_s * 2.0f - 1.0f;
             return;
         }
-        out_pos[4] = triSigned(fx * 2.0f);
-        out_pos[5] = triSigned(fx * 2.0f + 0.25f);
-        out_pos[6] = triSigned(fy * 2.0f);
-        out_pos[7] = triSigned(fy * 2.0f + 0.25f);
+        out_pos[0] = triSigned(fx * 0.25f);
+        out_pos[1] = triSigned(fx * 0.25f + 0.25f);
+        out_pos[2] = triSigned(fy * 0.25f);
+        out_pos[3] = triSigned(fy * 0.25f + 0.25f);
+        out_pos[4] = triSigned(fx * 0.5f);
+        out_pos[5] = triSigned(fx * 0.5f + 0.25f);
+        out_pos[6] = triSigned(fy * 0.5f);
+        out_pos[7] = triSigned(fy * 0.5f + 0.25f);
     }
     if (pos_dims >= 16) {
-        out_pos[8]  = triSigned(fx * 4.0f);
-        out_pos[9]  = triSigned(fx * 4.0f + 0.25f);
-        out_pos[10] = triSigned(fy * 4.0f);
-        out_pos[11] = triSigned(fy * 4.0f + 0.25f);
-        out_pos[12] = triSigned(fx + fy);
-        out_pos[13] = triSigned(fx - fy);
+        out_pos[8]  = triSigned(fx);
+        out_pos[9]  = triSigned(fx + 0.25f);
+        out_pos[10] = triSigned(fy);
+        out_pos[11] = triSigned(fy + 0.25f);
+        out_pos[12] = triSigned((fx + fy) * 0.5f);
+        out_pos[13] = triSigned((fx - fy) * 0.5f);
         out_pos[14] = lod_s;
         out_pos[15] = lod_s * lod_s * 2.0f - 1.0f;
     }
@@ -170,13 +267,19 @@ void decodePixelCpu(
 
     const uint8_t* mlp_base = asset.mlp_payload.data() + mlp->data_offset;
     const auto wfmt = static_cast<WeightFormat>(mlp->weight_format);
-    const auto act = static_cast<ActivationType>(mlp->activation);
+    const auto act = toCynnlActivation(static_cast<ActivationType>(mlp->activation));
 
     CntcLayerMeta metas[kMaxLayers]{};
     std::memcpy(metas, mlp_base, sizeof(metas));
 
     float* src = buf_a;
     float* dst = buf_b;
+
+    if (precision == CpuDecodePrecision::Float16) {
+        for (uint32_t k = 0; k < mlp->layer_dims[0]; ++k) {
+            src[k] = cynnl::roundToFp16(src[k]);
+        }
+    }
 
     for (uint32_t l = 0; l < mlp->num_layers; ++l) {
         const uint32_t in_dim = mlp->layer_dims[l];
@@ -186,14 +289,20 @@ void decodePixelCpu(
         const uint8_t* w_ptr = mlp_base + meta.weights_offset;
         const float* scales = reinterpret_cast<const float*>(mlp_base + meta.scales_offset);
         const float* biases = reinterpret_cast<const float*>(mlp_base + meta.biases_offset);
-
         const bool is_last = (l + 1u == mlp->num_layers);
 
         if (precision == CpuDecodePrecision::Int8Dp4a && wfmt == WeightFormat::Int8PerRow) {
-            int8_t x_q[kMaxHiddenDim]{};
-            const float inv_act_scale = (meta.input_act_scale > 0.0f) ? (1.0f / meta.input_act_scale) : 127.0f;
+            // Exact match with cynnl::CpuMlp Int8Dp4aEmulated and cynnlMlpEvalDp4a (per-sample symmetric INT8)
+            float max_act = 0.0f;
             for (uint32_t k = 0; k < in_dim; ++k) {
-                x_q[k] = quantizeInt8(src[k], inv_act_scale);
+                max_act = std::max(max_act, std::fabs(src[k]));
+            }
+            const float act_scale = (max_act > 1e-8f) ? (max_act / 127.0f) : 1.0f;
+            const float inv_act_scale = 1.0f / act_scale;
+
+            int8_t x_q[kMaxHiddenDim]{};
+            for (uint32_t k = 0; k < in_dim; ++k) {
+                x_q[k] = quantizeInt8Sym(src[k], inv_act_scale);
             }
             const int8_t* w_i8 = reinterpret_cast<const int8_t*>(w_ptr);
             for (uint32_t o = 0; o < out_dim; ++o) {
@@ -202,71 +311,59 @@ void decodePixelCpu(
                 for (uint32_t k = 0; k < in_dim; ++k) {
                     acc += static_cast<int32_t>(row[k]) * static_cast<int32_t>(x_q[k]);
                 }
-                float y = static_cast<float>(acc) * (scales[o] * meta.input_act_scale) + biases[o];
-                dst[o] = is_last ? y : evalActivation(y, act);
+                const float y = static_cast<float>(acc) * (scales[o] * act_scale) + biases[o];
+                dst[o] = is_last ? y : cynnl::activateForward(act, y, kCyntcLeakyAlpha);
             }
         } else if (precision == CpuDecodePrecision::Float16) {
-            float x_h[kMaxHiddenDim]{};
-            for (uint32_t k = 0; k < in_dim; ++k) {
-                x_h[k] = roundHalf(src[k]);
-            }
+            // Exact match with cynnl::CpuMlp Fp16Emulated
             for (uint32_t o = 0; o < out_dim; ++o) {
-                float acc = 0.0f;
+                float acc = cynnl::roundToFp16(biases[o]);
                 const float w_scale = scales[o];
                 for (uint32_t k = 0; k < in_dim; ++k) {
                     float w = 0.0f;
                     if (wfmt == WeightFormat::Float16) {
                         uint16_t hw = 0;
                         std::memcpy(&hw, w_ptr + (o * in_dim + k) * 2u, sizeof(uint16_t));
-                        w = halfToFloat(hw);
+                        w = cynnl::halfBitsToFloat(hw);
                     } else {
                         const int8_t wi = static_cast<int8_t>(w_ptr[o * in_dim + k]);
-                        w = roundHalf(static_cast<float>(wi) * w_scale);
+                        w = cynnl::roundToFp16(static_cast<float>(wi) * w_scale);
                     }
-                    acc = roundHalf(acc + roundHalf(w * x_h[k]));
+                    acc += w * src[k];
                 }
-                const float y = roundHalf(acc + roundHalf(biases[o]));
-                dst[o] = is_last ? y : roundHalf(evalActivation(y, act));
+                const float pre = cynnl::roundToFp16(acc);
+                const float post = is_last ? pre : cynnl::activateForward(act, pre, kCyntcLeakyAlpha);
+                dst[o] = is_last ? post : cynnl::roundToFp16(post);
             }
         } else {
-            // Float32 exact reference
+            // Float32 reference (exact match with cynnl::CpuMlp Fp32)
             for (uint32_t o = 0; o < out_dim; ++o) {
-                float acc = 0.0f;
+                float acc = biases[o];
                 const float w_scale = scales[o];
                 for (uint32_t k = 0; k < in_dim; ++k) {
                     float w = 0.0f;
                     if (wfmt == WeightFormat::Float16) {
                         uint16_t hw = 0;
                         std::memcpy(&hw, w_ptr + (o * in_dim + k) * 2u, sizeof(uint16_t));
-                        w = halfToFloat(hw);
+                        w = cynnl::halfBitsToFloat(hw);
                     } else {
                         const int8_t wi = static_cast<int8_t>(w_ptr[o * in_dim + k]);
                         w = static_cast<float>(wi) * w_scale;
                     }
                     acc += w * src[k];
                 }
-                const float y = acc + biases[o];
-                dst[o] = is_last ? y : evalActivation(y, act);
+                dst[o] = is_last ? acc : cynnl::activateForward(act, acc, kCyntcLeakyAlpha);
             }
         }
         std::swap(src, dst);
     }
 
-    // src now holds final output channels
     const uint32_t nc = asset.header.num_channels;
     for (uint32_t c = 0; c < nc; ++c) {
         out_channels[c] = src[c];
     }
-
     if (apply_denorm) {
-        for (const auto& t : asset.textures) {
-            for (uint32_t lc = 0; lc < t.channel_count; ++lc) {
-                const uint32_t gc = t.first_channel + lc;
-                if (gc < nc && lc < 4) {
-                    out_channels[gc] = out_channels[gc] * t.channel_scale[lc] + t.channel_bias[lc];
-                }
-            }
-        }
+        applyChannelDenorm(asset, out_channels);
     }
 }
 
@@ -278,21 +375,79 @@ std::vector<float> decodeMipCpu(
     const uint32_t w = std::max(1u, asset.header.width >> mip);
     const uint32_t h = std::max(1u, asset.header.height >> mip);
     const uint32_t nc = asset.header.num_channels;
-    std::vector<float> out(static_cast<size_t>(w) * h * nc, 0.0f);
+    const uint32_t num_px = w * h;
+    std::vector<float> out(static_cast<size_t>(num_px) * nc, 0.0f);
+
+    const CntcMlpHeader* mlp_hdr = asset.findMlp(asset.grid_header.mlp_id);
+    if (!mlp_hdr) {
+        return out;
+    }
 
     const float inv_w = 1.0f / static_cast<float>(w);
     const float inv_h = 1.0f / static_cast<float>(h);
 
-    for (uint32_t y = 0; y < h; ++y) {
-        const float v = (static_cast<float>(y) + 0.5f) * inv_h;
-        for (uint32_t x = 0; x < w; ++x) {
-            const float u = (static_cast<float>(x) + 0.5f) * inv_w;
-            decodePixelCpu(
-                asset, mip, u, v,
-                out.data() + (static_cast<size_t>(y) * w + x) * nc,
-                precision, apply_denorm);
+    // Fast batched multithreaded path backed directly by cynnl::CpuMlp (Tiny32 / Standard64 / Deep64)
+    cynnl::CpuMlp cmlp;
+    std::vector<float> params;
+    cynnl::QuantizedMlpWeights qweights;
+    if (tryBuildCynnlMlp(asset, *mlp_hdr, cmlp, params, qweights)) {
+        const uint32_t in_dim = cmlp.inputDim();
+        const uint32_t out_dim = cmlp.outputDim();
+        std::vector<float> batch_in(static_cast<size_t>(num_px) * in_dim, 0.0f);
+        std::vector<float> batch_out(static_cast<size_t>(num_px) * out_dim, 0.0f);
+
+        cynnl::parallelFor(h, [&](uint32_t y_begin, uint32_t y_end, uint32_t) {
+            for (uint32_t y = y_begin; y < y_end; ++y) {
+                const float v = (static_cast<float>(y) + 0.5f) * inv_h;
+                for (uint32_t x = 0; x < w; ++x) {
+                    const float u = (static_cast<float>(x) + 0.5f) * inv_w;
+                    sampleLatentGrids(
+                        asset, mip, u, v,
+                        batch_in.data() + (static_cast<size_t>(y) * w + x) * in_dim);
+                }
+            }
+        }, 16u);
+
+        cynnl::CpuPrecisionMode cmode = cynnl::CpuPrecisionMode::Fp32;
+        const cynnl::QuantizedMlpWeights* qptr = nullptr;
+        if (precision == CpuDecodePrecision::Float16) {
+            cmode = cynnl::CpuPrecisionMode::Fp16Emulated;
+        } else if (precision == CpuDecodePrecision::Int8Dp4a &&
+                   static_cast<WeightFormat>(mlp_hdr->weight_format) == WeightFormat::Int8PerRow) {
+            cmode = cynnl::CpuPrecisionMode::Int8Dp4aEmulated;
+            qptr = &qweights;
         }
+
+        cmlp.forward(batch_in, params, batch_out, num_px, 0u, cmode, qptr);
+
+        cynnl::parallelFor(num_px, [&](uint32_t p_begin, uint32_t p_end, uint32_t) {
+            for (uint32_t p = p_begin; p < p_end; ++p) {
+                float* dst = out.data() + static_cast<size_t>(p) * nc;
+                const float* src = batch_out.data() + static_cast<size_t>(p) * out_dim;
+                for (uint32_t c = 0; c < nc; ++c) {
+                    dst[c] = src[c];
+                }
+                if (apply_denorm) {
+                    applyChannelDenorm(asset, dst);
+                }
+            }
+        }, 512u);
+        return out;
     }
+
+    // Fallback for custom non-power-of-two widths (e.g. Standard48)
+    cynnl::parallelFor(h, [&](uint32_t y_begin, uint32_t y_end, uint32_t) {
+        for (uint32_t y = y_begin; y < y_end; ++y) {
+            const float v = (static_cast<float>(y) + 0.5f) * inv_h;
+            for (uint32_t x = 0; x < w; ++x) {
+                const float u = (static_cast<float>(x) + 0.5f) * inv_w;
+                decodePixelCpu(
+                    asset, mip, u, v,
+                    out.data() + (static_cast<size_t>(y) * w + x) * nc,
+                    precision, apply_denorm);
+            }
+        }
+    }, 16u);
     return out;
 }
 

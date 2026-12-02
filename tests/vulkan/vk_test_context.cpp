@@ -112,9 +112,11 @@ bool VkTestContext::init(std::string* out_error) {
 
     const bool has_coop_mat_ext = hasExt(VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME);
     const bool has_coop_vec_ext = hasExt(VK_NV_COOPERATIVE_VECTOR_EXTENSION_NAME);
+    const bool has_atomic_f32_ext = hasExt(VK_EXT_SHADER_ATOMIC_FLOAT_EXTENSION_NAME);
 
     VkPhysicalDeviceCooperativeMatrixFeaturesKHR avail_cm{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_FEATURES_KHR};
     VkPhysicalDeviceCooperativeVectorFeaturesNV avail_cv{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_VECTOR_FEATURES_NV};
+    VkPhysicalDeviceShaderAtomicFloatFeaturesEXT avail_af{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_ATOMIC_FLOAT_FEATURES_EXT};
     VkPhysicalDeviceVulkan13Features avail13{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
     VkPhysicalDeviceVulkan12Features avail12{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
     VkPhysicalDeviceVulkan11Features avail11{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES};
@@ -123,6 +125,7 @@ bool VkTestContext::init(std::string* out_error) {
     void** tail = &avail13.pNext;
     if (has_coop_mat_ext) { *tail = &avail_cm; tail = &avail_cm.pNext; }
     if (has_coop_vec_ext) { *tail = &avail_cv; tail = &avail_cv.pNext; }
+    if (has_atomic_f32_ext) { *tail = &avail_af; tail = &avail_af.pNext; }
 
     VkPhysicalDeviceFeatures2 avail2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
     avail2.pNext = &avail11;
@@ -132,23 +135,30 @@ bool VkTestContext::init(std::string* out_error) {
                            (avail12.shaderFloat16 == VK_TRUE) && (avail11.storageBuffer16BitAccess == VK_TRUE);
     const bool enable_cv = has_coop_vec_ext && (avail_cv.cooperativeVector == VK_TRUE) &&
                            (avail12.shaderFloat16 == VK_TRUE);
+    const bool enable_af = has_atomic_f32_ext && (avail_af.shaderBufferFloat32AtomicAdd == VK_TRUE);
+    const bool enable_bda = (avail12.bufferDeviceAddress == VK_TRUE);
 
     std::vector<const char*> enabled_exts;
     if (enable_cm) enabled_exts.push_back(VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME);
     if (enable_cv) enabled_exts.push_back(VK_NV_COOPERATIVE_VECTOR_EXTENSION_NAME);
+    if (enable_af) enabled_exts.push_back(VK_EXT_SHADER_ATOMIC_FLOAT_EXTENSION_NAME);
 
     VkPhysicalDeviceCooperativeMatrixFeaturesKHR feat_cm{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_FEATURES_KHR};
     feat_cm.cooperativeMatrix = enable_cm ? VK_TRUE : VK_FALSE;
     VkPhysicalDeviceCooperativeVectorFeaturesNV feat_cv{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_VECTOR_FEATURES_NV};
     feat_cv.cooperativeVector = enable_cv ? VK_TRUE : VK_FALSE;
+    VkPhysicalDeviceShaderAtomicFloatFeaturesEXT feat_af{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_ATOMIC_FLOAT_FEATURES_EXT};
+    feat_af.shaderBufferFloat32AtomicAdd = enable_af ? VK_TRUE : VK_FALSE;
 
     VkPhysicalDeviceVulkan13Features enable13{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
     enable13.shaderIntegerDotProduct = avail13.shaderIntegerDotProduct;
     enable13.subgroupSizeControl = avail13.subgroupSizeControl;
     enable13.computeFullSubgroups = avail13.computeFullSubgroups;
+    enable13.synchronization2 = avail13.synchronization2;
     VkPhysicalDeviceVulkan12Features enable12{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
     enable12.shaderInt8 = avail12.shaderInt8;
     enable12.shaderFloat16 = avail12.shaderFloat16;
+    enable12.bufferDeviceAddress = avail12.bufferDeviceAddress;
     enable12.vulkanMemoryModel = avail12.vulkanMemoryModel;
     enable12.vulkanMemoryModelDeviceScope = avail12.vulkanMemoryModelDeviceScope;
     VkPhysicalDeviceVulkan11Features enable11{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES};
@@ -159,6 +169,7 @@ bool VkTestContext::init(std::string* out_error) {
     void** en_tail = &enable13.pNext;
     if (enable_cm) { *en_tail = &feat_cm; en_tail = &feat_cm.pNext; }
     if (enable_cv) { *en_tail = &feat_cv; en_tail = &feat_cv.pNext; }
+    if (enable_af) { *en_tail = &feat_af; en_tail = &feat_af.pNext; }
 
     const float prio = 1.0f;
     std::vector<VkDeviceQueueCreateInfo> qcis;
@@ -225,9 +236,11 @@ bool VkTestContext::init(std::string* out_error) {
     rci.device = device;
     rci.get_instance_proc_addr = vkGetInstanceProcAddr;
     rci.get_device_proc_addr = vkGetDeviceProcAddr;
+    rci.compute_queue_family = compute_queue_family;
     rci.enable_coop_matrix = enable_cm;
     rci.enable_coop_vector = enable_cv;
     rci.enable_subgroup_size_control = (avail13.subgroupSizeControl == VK_TRUE) && (avail13.computeFullSubgroups == VK_TRUE);
+    rci.enable_buffer_device_address = enable_bda;
     if (!runtime.init(rci, out_error)) {
         shutdown();
         return false;

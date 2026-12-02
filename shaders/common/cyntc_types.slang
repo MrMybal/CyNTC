@@ -1,7 +1,9 @@
-// CyNTC - Common GPU types, unpacking helpers, color spaces & differentiable activations
+// CyNTC - Common GPU types, color spaces & differentiable training helpers (backed by CyNNL)
 // License: MIT (Clean-Room)
 
 module cyntc_types;
+
+import cynnl;
 
 public static const uint CYNTC_MAX_CHANNELS   = 16;
 public static const uint CYNTC_MAX_LAYERS     = 4;
@@ -18,6 +20,16 @@ public static const uint CYNTC_WEIGHT_FP16         = 1;
 public static const uint CYNTC_ACT_HARDSWISH  = 0;
 public static const uint CYNTC_ACT_LEAKY_RELU = 1;
 
+public static const float CYNTC_LEAKY_RELU_ALPHA = 0.1;
+
+public CynnlActivationParams cyntcDefaultActParams() {
+    CynnlActivationParams p;
+    p.leakyAlpha = CYNTC_LEAKY_RELU_ALPHA;
+    p.softplusBeta = 1.0;
+    p.safeExpMaxLog = 10.0;
+    return p;
+}
+
 // Mirrors cyntc::CntcMipGridDesc (32 bytes)
 public struct CntcMipGridDesc {
     public uint g0_width;
@@ -30,26 +42,6 @@ public struct CntcMipGridDesc {
     public uint g1_byte_size;
 };
 
-// GPU-friendly unpacked MLP header (64 bytes, 32-bit aligned for 100% Vulkan 1.3 portability)
-public struct CntcGpuMlpHeader {
-    public uint mlp_id;
-    public uint weight_format;
-    public uint activation;
-    public uint num_layers;
-    public uint layer_dims[5];
-    public uint data_offset;
-    public uint data_size;
-    public uint reserved[5];
-};
-
-// Mirrors cyntc::CntcLayerMeta (16 bytes)
-public struct CntcLayerMeta {
-    public uint  weights_offset;
-    public uint  scales_offset;
-    public uint  biases_offset;
-    public float input_act_scale;
-};
-
 // Mirrors per-channel de-normalization parameters uploaded to GPU
 public struct CntcChannelNorm {
     public float scale;
@@ -58,23 +50,39 @@ public struct CntcChannelNorm {
     public uint  reserved;
 };
 
-// Mirrors asset grid metadata for sampling
+// Mirrors asset grid & CyNNL MLP metadata for sampling (48 bytes)
 public struct CntcGpuAssetInfo {
     public uint width;
     public uint height;
     public uint num_channels;
     public uint num_mips;
-    public uint mlp_id;
+    public uint mlp_id;            // Selected MLP slot (0 for single-MLP assets)
     public uint latent_format;
     public uint grid0_channels;
     public uint grid1_channels;
     public uint pos_encoding_dims;
     public uint apply_denorm;
-    public uint reserved0;
-    public uint reserved1;
+    public uint num_layers;        // Active MLP layer count
+    public uint weight_format;     // 0=INT8_PER_ROW, 1=FP16
 };
 
-// Unpack 4 signed int8 values from a 32-bit word into float4
+// Matches cynnl_coopvec::CynnlCoopLayerMeta (48 bytes) without pulling spvCooperativeVectorNV
+public struct CntcCoopLayerMeta {
+    public uint inDim;
+    public uint outDim;
+    public uint paddedIn;
+    public uint paddedOut;
+    public uint srcWeightOffset;
+    public uint srcBiasOffset;
+    public uint dstWeightHalfOff;
+    public uint dstBiasHalfOff;
+    public uint optWeightByteOff;
+    public uint useBias;
+    public uint activation;        // CyNNL Activation enum ID
+    public uint pad0;
+};
+
+// Unpack 4 signed int8 values from a 32-bit word into float4 (used for INT8 latent grids)
 public float4 unpackInt8x4(uint packed) {
     int a = int(packed << 24) >> 24;
     int b = int(packed << 16) >> 24;
@@ -83,47 +91,25 @@ public float4 unpackInt8x4(uint packed) {
     return float4(float(a), float(b), float(c), float(d));
 }
 
-// Pack 4 signed int8 values (clamped to [-127, 127]) into a 32-bit word for DP4a
-public uint packInt8x4(int a, int b, int c, int d) {
-    return (uint(a & 0xFF)) |
-           (uint(b & 0xFF) << 8) |
-           (uint(c & 0xFF) << 16) |
-           (uint(d & 0xFF) << 24);
-}
-
-public int quantizeToInt8(float x, float inv_scale) {
-    float s = clamp(x * inv_scale, -127.0, 127.0);
-    return int(round(s));
-}
-
-// Unpack 2 IEEE-754 binary16 values from a 32-bit word
+// Unpack 2 IEEE-754 binary16 values from a 32-bit word (used for FP16 latent grids)
 public float2 unpackFp16x2(uint packed) {
     return float2(f16tof32(packed & 0xFFFFu), f16tof32(packed >> 16));
 }
 
-// Differentiable activations (exact match with CPU decoder_cpu.cpp)
-[Differentiable]
-public float cyntcHardSwish(float x) {
-    float t = clamp(x + 3.0, 0.0, 6.0);
-    return x * (t * (1.0 / 6.0));
-}
-
-[Differentiable]
-public float cyntcLeakyRelu(float x) {
-    return (x >= 0.0) ? x : (0.1 * x);
-}
-
-[Differentiable]
+// Differentiable wrapper over CyNNL activations for Slang bwd_diff in cyntc_train_step
+[BackwardDerivative(cyntcActivationBwd)]
 public float cyntcActivation(float x, no_diff uint act_type) {
-    if (act_type == CYNTC_ACT_LEAKY_RELU) {
-        return cyntcLeakyRelu(x);
-    }
-    return cyntcHardSwish(x);
+    uint cynnlAct = (act_type == CYNTC_ACT_LEAKY_RELU) ? CYNNL_ACT_LEAKY_RELU : CYNNL_ACT_HARD_SWISH;
+    return cynnlActivateForward(cynnlAct, x, cyntcDefaultActParams());
+}
+
+public void cyntcActivationBwd(inout DifferentialPair<float> x, uint act_type, float dOut) {
+    uint cynnlAct = (act_type == CYNTC_ACT_LEAKY_RELU) ? CYNNL_ACT_LEAKY_RELU : CYNNL_ACT_HARD_SWISH;
+    float grad = cynnlActivateBackward(cynnlAct, x.p, dOut, cyntcDefaultActParams());
+    x = diffPair(x.p, grad);
 }
 
 // Quantization-Aware Training (QAT) Straight-Through Estimator (STE)
-// Forward: quantizes symmetrically to [-127, 127] * scale
-// Backward: passes gradient straight through inside the clip range [-127*scale, 127*scale]
 [BackwardDerivative(cyntcFakeQuantSteBwd)]
 public float cyntcFakeQuantSte(float x, no_diff float scale) {
     float inv_s = 1.0 / max(scale, 1e-8);

@@ -43,6 +43,7 @@ MlpProfile parseProfile(const std::string& s) {
 QualityPreset parsePreset(const std::string& s) {
     if (s == "fast") return QualityPreset::Fast;
     if (s == "high") return QualityPreset::High;
+    if (s == "compact" || s == "game_balanced" || s == "gamebalanced") return QualityPreset::Compact;
     return QualityPreset::Balanced;
 }
 
@@ -58,10 +59,34 @@ void resolveEncodeConfigDefaults(EncodeConfig& cfg, uint32_t total_channels) {
     if (total_channels > 4 && cfg.profile == MlpProfile::Tiny32) {
         cfg.profile = MlpProfile::Standard64;
     }
+    if (cfg.preset == QualityPreset::Compact) {
+        cfg.compress_chunks = true;
+        // Apply calibrated Compact/GameBalanced latent grid layout if user kept defaults:
+        //  - 1..4 ch (single texture): ~1.06 bpp raw (~7.5x vs BC7/ASTC 4x4, ~8-10x compressed on disk)
+        //  - 5..16 ch (3-map PBR pack): ~2.38 bpp raw (~8.4x vs BC7+BC5+BC1, ~10x vs 3x ASTC 4x4)
+        const bool is_default_grid =
+            (cfg.grid0_channels == 8u && cfg.grid1_channels == 8u &&
+             cfg.grid0_scale_log2 == 2u && cfg.grid1_scale_log2 == 4u);
+        if (is_default_grid) {
+            if (total_channels <= 4u) {
+                cfg.grid0_scale_log2 = 3u; // 1/8 res
+                cfg.grid0_channels = 8u;
+                cfg.grid1_scale_log2 = 5u; // 1/32 res
+                cfg.grid1_channels = 8u;
+            } else {
+                cfg.grid0_scale_log2 = 2u; // 1/4 res
+                cfg.grid0_channels = 4u;
+                cfg.grid1_scale_log2 = 4u; // 1/16 res
+                cfg.grid1_channels = 12u;
+            }
+            cfg.pos_encoding_dims = 16u;
+        }
+    }
     if (cfg.num_steps == 0) {
         switch (cfg.preset) {
             case QualityPreset::Fast:     cfg.num_steps = 400; break;
             case QualityPreset::Balanced: cfg.num_steps = 1200; break;
+            case QualityPreset::Compact:  cfg.num_steps = 1600; break;
             case QualityPreset::High:     cfg.num_steps = 2500; break;
         }
     }
@@ -112,6 +137,7 @@ bool loadEncodeConfigJson(const std::filesystem::path& path, EncodeConfig& out_c
         if (j.contains("mlp_id")) out_cfg.mlp_id = j["mlp_id"].get<uint32_t>();
         if (j.contains("max_mips")) out_cfg.max_mips = j["max_mips"].get<uint32_t>();
         if (j.contains("generate_bc7_hints")) out_cfg.generate_bc7_hints = j["generate_bc7_hints"].get<bool>();
+        if (j.contains("compress_chunks")) out_cfg.compress_chunks = j["compress_chunks"].get<bool>();
         if (j.contains("num_steps")) out_cfg.num_steps = j["num_steps"].get<uint32_t>();
         if (j.contains("batch_size")) out_cfg.batch_size = j["batch_size"].get<uint32_t>();
         if (j.contains("lr_latent")) out_cfg.lr_latent = j["lr_latent"].get<float>();
@@ -172,6 +198,7 @@ std::string_view toString(QualityPreset p) noexcept {
         case QualityPreset::Fast:     return "fast";
         case QualityPreset::Balanced: return "balanced";
         case QualityPreset::High:     return "high";
+        case QualityPreset::Compact:  return "compact";
     }
     return "unknown";
 }

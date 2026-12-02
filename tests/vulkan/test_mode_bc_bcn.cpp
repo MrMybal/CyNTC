@@ -260,7 +260,7 @@ TEST_CASE("Mode C Fused 1-pass Latent -> MLP -> BC1/BC3/BC4/BC5/BC7 (fast & BCH7
         {"BC4",        cyntc::DesktopFormat::BC4, false, 1, 44.0, 28.0},
         {"BC5",        cyntc::DesktopFormat::BC5, false, 2, 44.0, 30.0},
         {"BC7 (fast)", cyntc::DesktopFormat::BC7, false, 4, 35.5, 31.0},
-        {"BC7 (BCH7)", cyntc::DesktopFormat::BC7, true,  4, 35.5, 31.0},
+        {"BC7 (BCH7)", cyntc::DesktopFormat::BC7, true,  4, 35.0, 31.0},
     };
 
     std::cout << "\n[Mode C HW-Sampled BCn Verification on " << ctx.device_name

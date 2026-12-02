@@ -30,17 +30,31 @@
 
 ## How it works
 
-Each asset stores latent feature grids and a small multilayer perceptron (MLP). One texture or several material textures can share a representation with **1–16 combined channels**, mipmaps, INT8/FP16 storage and optional `BCH7` hints for BC7 reconstruction. The C++ API also supports joint training of a shared MLP across multiple materials.
+Each asset stores latent feature grids and a small multilayer perceptron (MLP) built on the shared **[CyNNL](https://github.com/MrMybal/CyNNL)** (`cynnl::core` + `cynnl::vk` + public Slang modules) library. One texture or several material textures can share a representation with **1–16 combined channels**, mipmaps, INT8/FP16 storage, optional clean-room MIT LZ77 per-chunk compression (`--compress` / `--preset compact`), and optional `BCH7` hints for BC7 reconstruction. The C++ API also supports joint training of a shared MLP across multiple materials.
 
-Encoding uses a multithreaded C++20 CPU backend or optional Vulkan 1.3 compute with Slang automatic differentiation and Adam optimization. Python, PyTorch and CUDA are not required.
+Encoding uses a multithreaded C++20 CPU backend (`cynnl::CpuMlp` + `cynnl::stepOptimizer`) or optional Vulkan 1.3 compute (`cynnl::vk::VkContext` + Slang automatic differentiation + optional `VK_EXT_shader_atomic_float`). Python, PyTorch and CUDA are not required.
 
-The Vulkan runtime offers three reconstruction workflows:
+The Vulkan runtime offers three reconstruction workflows with cross-vendor hardware acceleration (`FP16`, `DP4a`, `VK_KHR_cooperative_matrix` with Wave32 subgroup control, and `VK_NV_cooperative_vector` with `InferencingOptimal` layout conversion):
 
-- **Mode A:** neural evaluation into an output buffer using FP16, DP4a or optional `VK_NV_cooperative_vector`.
-- **Mode B:** fused neural decoding and BCn/ASTC block encoding for virtual-texture tiles, with optional cooperative-matrix acceleration.
-- **Mode C:** full-texture reconstruction into native compressed Vulkan images, including selected mip levels.
+- **Mode A:** neural evaluation into an output buffer using `cynnlMlpEvalFp16`, `cynnlMlpEvalDp4a`, or `cynnlMlpEvalCoopVec` (`VK_COOPERATIVE_VECTOR_MATRIX_LAYOUT_INFERENCING_OPTIMAL_NV`).
+- **Mode B:** fused 1-pass neural decoding and BC1–BC7 / ASTC 4×4 & 6×6 block encoding for virtual-texture tiles, supporting **1–4 simultaneous PBR logical outputs in a single MLP pass** (`cmdDecompressTileMultiOutput`), **ASTC 6×6 `CoopMat`** (`2×2` super-blocks = 144 pixels = 9 exact `16×16` tiles), and **dynamic resolution upscaling** (`output_width`/`output_height` with automatic `BCH7` hint bypass).
+- **Mode C:** full-texture and **multi-map PBR pack reconstruction** (`decompressFullPackToImages`) into native compressed Vulkan images, including selected mip levels or dynamic upscaling (e.g., `1K .cntc → 2K/4K BC7`).
 
-The runtime borrows the engine's Vulkan device. The host manages queue integration, synchronization and resource lifetimes. Optional cooperative operations and native ASTC sampling require compatible hardware features.
+The runtime borrows the engine's Vulkan device via `cynnl::vk::VkContext`. The host manages queue integration, synchronization and resource lifetimes. Optional cooperative operations and native ASTC sampling require compatible hardware features.
+
+## Benchmarks (CyNNL-Powered — NVIDIA RTX 3090 & AMD Radeon)
+
+Full timestamp-queried results (including `Compact` 2K compression ratios, 1-pass PBR multi-output speedups, `ASTC 6×6 CoopMat`, `InferencingOptimal`, dynamic upscale, and cross-vendor NVIDIA + AMD numbers) are recorded in [benchmarks/RESULTS.md](benchmarks/RESULTS.md):
+
+| Highlight Benchmark | NVIDIA GeForce RTX 3090 | AMD Radeon(TM) Graphics (2 CU iGPU) |
+| --- | --- | --- |
+| **2K PBR 3-Map (`Compact`, 9 ch)** | **2.39 bpp** (**8.36×** vs BC7+BC5+BC1 · **10.03×** vs 3× ASTC 4×4) · `51.88 dB` FP32 / `50.45 dB` DP4a | Same `.cntc` bitstream |
+| **2K RGBA (`Compact`, 4 ch)** | **1.07 bpp** (**7.48×** vs BC7/ASTC 4×4) · `49.88 dB` FP32 / `49.10 dB` DP4a | Same `.cntc` bitstream |
+| **Mode A 1440p (`Tiny32` / `Std64`)** | `CoopVec(InfOpt)`: **1.94 ms** / **4.31 ms** *(1.09× vs RowMajor, up to 33× vs FP16)* | `512²` TDR-safe: `DP4a` **25.8 ms** / **56.4 ms** *(2.8×–4.8× vs FP16)* |
+| **Mode B SVT PBR 3-Map 1-Pass vs 3-Pass (`CoopMat`)** | `128²+4px`: **117.7 µs** vs 301.8 µs (**2.57×**) · `256²+4px`: **326.3 µs** vs 858.0 µs (**2.63×**) | `128²+4px`: **3.58 ms** vs 9.83 ms (**2.75×**) |
+| **Mode B SVT `ASTC 6×6 CoopMat` vs `DP4a`** | `256²+4px`: **209.8 µs** (`Tiny32`, **6.11×**) · **380.7 µs** (`Std64`, **10.03×**) | `128²+4px`: **2.72 ms** (`Tiny32`, **3.67×**) · **6.01 ms** (`Std64`, **3.87×**) |
+| **Mode C Full VRAM PBR 3-Map 1-Pass vs 3-Pass (`CoopMat`)** | `2K` 6 mips: **29.2 ms** vs 74.0 ms (**2.54×**) · `4K` 6 mips: **53.6 ms** vs 142.1 ms (**2.65×**) | `1K` 6 mips: **307.9 ms** vs 704.8 ms (**2.29×**) |
+| **Mode C Dynamic Upscale (`1K .cntc → BC7`)** | `2K` (6 mips): **13.74 ms** · `4K` (6 mips): **55.02 ms** | `512 → 1K` (6 mips): **161.3 ms** |
 
 ## Libraries and tools
 
@@ -62,17 +76,18 @@ Recorded RTX 3090 measurements are available in [benchmark results](benchmarks/R
 Build from source with **CMake 3.24+**, **Ninja**, **Git** and a **C++20 compiler**. On Windows, use an x64 Visual Studio developer shell. The first CMake configuration downloads its upstream dependencies.
 
 ```sh
+git clone https://github.com/MrMybal/CyNNL.git
 git clone https://github.com/MrMybal/CyNTC.git
 cd CyNTC
-cmake -S . -B build-cpu -G Ninja -DCMAKE_BUILD_TYPE=Release -DCYNTC_ENABLE_VULKAN=OFF
+cmake -S . -B build-cpu -G Ninja -DCMAKE_BUILD_TYPE=Release -DCYNTC_ENABLE_VULKAN=OFF -DCYNNL_DIR=../CyNNL
 cmake --build build-cpu --parallel
 ctest --test-dir build-cpu --output-on-failure
 ```
 
-Encode your first image:
+Encode your first image (use `--preset compact` for 5×–10× game-balanced bitrates with MIT LZ77 chunk compression):
 
 ```sh
-build-cpu/cyntc-encode --input albedo.png --channels 4 --output albedo.cntc --backend cpu --preset fast --report-json report.json --decode-preview preview.png
+build-cpu/cyntc-encode --input albedo.png --channels 4 --output albedo.cntc --backend cpu --preset compact --report-json report.json --decode-preview preview.png
 ```
 
 On Windows, the executable is `build-cpu/cyntc-encode.exe`. Supply your own input image and create output directories first. Run `--help` for the complete option list.
@@ -85,12 +100,12 @@ The bilingual manual is included in the repository. Open [Documentation/Document
 <summary>Build the GPU encoder, runtime, shaders and benchmarks</summary>
 
 ```sh
-cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCYNTC_ENABLE_VULKAN=ON
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCYNTC_ENABLE_VULKAN=ON -DCYNNL_DIR=../CyNNL
 cmake --build build --parallel
 ctest --test-dir build --output-on-failure
 ```
 
-CMake fetches Vulkan headers and volk. It detects `slangc` or downloads the official Slang release **2026.23** by default. Override with `CYNTC_SLANGC_PATH` or `CYNTC_SLANG_VERSION`; disable automatic download with `CYNTC_FETCH_SLANG=OFF`. A Vulkan 1.3 loader and compatible driver/device are needed at execution time.
+`cmake/ImportCyNNL.cmake` builds or reuses `CyNNL` (`-DCYNNL_BUILD_DIR=...` optional) to provide `cynnl::core`, `cynnl::vk`, Vulkan headers, `volk`, and the public Slang modules (`shaders/public/cynnl*.slang`). It detects `slangc` (reusing CyNNL's copy if present) or downloads the official Slang release **2026.23** by default. Set `CYNTC_VK_DEVICE=AMD` or `NVIDIA` to target a specific GPU in multi-GPU systems. A Vulkan 1.3 loader and compatible driver/device are needed at execution time.
 
 `CYNTC_BUILD_CLI`, `CYNTC_BUILD_TESTS` and `CYNTC_BUILD_BENCH` control optional targets. Use separate CPU and Vulkan build directories. The existing CI defines Windows/Linux CPU jobs and Linux Mesa Lavapipe Vulkan tests; actual extension availability depends on the device.
 
@@ -106,6 +121,7 @@ CyNTC uses the [MIT license](LICENSE). Existing copyright and third-party attrib
 
 | Library · source | License · terms | Use / scope |
 | --- | --- | --- |
+| [CyNNL](https://github.com/MrMybal/CyNNL) | MIT | Shared C++20/Slang/Vulkan neural network core (`cynnl::core`, `cynnl::vk`, inline MLP/CoopVec Slang modules) |
 | [nlohmann/json 3.11.3](https://github.com/nlohmann/json/tree/v3.11.3) | [MIT](licenses/nlohmann-json.txt) | Encoder configuration and JSON reports |
 | [stb](https://github.com/nothings/stb) | [MIT or public domain](licenses/stb.txt) | Image loading/writing; upstream `master` is selected by CMake |
 | [TinyEXR 1.0.9](https://github.com/syoyo/tinyexr/tree/v1.0.9) | [BSD-3-Clause and embedded OpenEXR notice](licenses/tinyexr-openexr.txt) | EXR I/O; uses stb zlib in this build |

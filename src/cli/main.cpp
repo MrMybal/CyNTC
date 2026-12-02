@@ -19,7 +19,8 @@ void printUsage() {
               << "  --channels <1..4>           Channel count for the last --input (default 4)\n"
               << "  --output <file.cntc>        Output .cntc path (required)\n"
               << "  --backend <auto|gpu|cpu>    Encoding backend (default: auto)\n"
-              << "  --preset <fast|balanced|high> Quality preset (default: balanced)\n"
+              << "  --preset <fast|balanced|compact|high> Quality preset (default: balanced)\n"
+              << "  --compress                  Enable lossless MIT LZ77 chunk compression on disk\n"
               << "  --profile <tiny32|standard48|standard64|deep64> MLP profile\n"
               << "  --steps <N>                 Override training step count\n"
               << "  --batch <N>                 Override mini-batch size\n"
@@ -79,7 +80,10 @@ int main(int argc, char** argv) {
             const auto p = needVal("--preset");
             if (p == "fast") cfg.preset = cyntc::QualityPreset::Fast;
             else if (p == "high") cfg.preset = cyntc::QualityPreset::High;
+            else if (p == "compact" || p == "game_balanced") cfg.preset = cyntc::QualityPreset::Compact;
             else cfg.preset = cyntc::QualityPreset::Balanced;
+        } else if (arg == "--compress") {
+            cfg.compress_chunks = true;
         } else if (arg == "--profile") {
             const auto p = needVal("--profile");
             if (p == "tiny32") cfg.profile = cyntc::MlpProfile::Tiny32;

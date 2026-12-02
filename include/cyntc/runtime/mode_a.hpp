@@ -21,6 +21,7 @@ struct ModeADispatchParams {
     uint32_t mip_level = 0;
     uint32_t output_stride_floats = 0;
     ModeABackend backend = ModeABackend::Auto;
+    bool use_optimal_layout = true; // Use VK_COOPERATIVE_VECTOR_MATRIX_LAYOUT_INFERENCING_OPTIMAL_NV when available
 };
 
 // Manages Mode A compute pipelines (FP16, DP4a, and VK_NV_cooperative_vector)

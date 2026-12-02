@@ -1,5 +1,8 @@
 #include <cyntc/runtime/runtime.hpp>
 
+#include <cynnl/core/config.hpp>
+#include <cynnl/core/types.hpp>
+
 #include <algorithm>
 #include <cstring>
 #include <vector>
@@ -8,6 +11,7 @@ namespace cyntc::runtime {
 
 namespace {
 
+// Mirrors cyntc_types.slang CntcGpuAssetInfo (48 bytes)
 struct GpuAssetInfoUbo {
     uint32_t width;
     uint32_t height;
@@ -19,21 +23,44 @@ struct GpuAssetInfoUbo {
     uint32_t grid1_channels;
     uint32_t pos_encoding_dims;
     uint32_t apply_denorm;
-    uint32_t reserved0;
-    uint32_t reserved1;
-};
-
-struct GpuMlpHeader {
-    uint32_t mlp_id;
-    uint32_t weight_format;
-    uint32_t activation;
     uint32_t num_layers;
-    uint32_t layer_dims[5];
-    uint32_t data_offset;
-    uint32_t data_size;
-    uint32_t reserved[5];
+    uint32_t weight_format;
 };
-static_assert(sizeof(GpuMlpHeader) == 64);
+static_assert(sizeof(GpuAssetInfoUbo) == 48);
+
+// Mirrors cynnl_mlp_inline.slang CynnlLayerDesc (48 bytes)
+struct GpuCynnlLayerDesc {
+    uint32_t inDim;
+    uint32_t outDim;
+    uint32_t weightOffset;
+    uint32_t biasOffset;
+    uint32_t activation;
+    uint32_t useBias;
+    uint32_t quantWeightByteOff;
+    uint32_t quantScaleOffset;
+    uint32_t quantRowStride;
+    uint32_t pad0;
+    uint32_t pad1;
+    uint32_t pad2;
+};
+static_assert(sizeof(GpuCynnlLayerDesc) == 48);
+
+// Mirrors cynnl_coopvec.slang CynnlCoopLayerMeta & cyntc_types.slang CntcCoopLayerMeta (48 bytes)
+struct GpuCynnlCoopLayerMeta {
+    uint32_t inDim;
+    uint32_t outDim;
+    uint32_t paddedIn;
+    uint32_t paddedOut;
+    uint32_t srcWeightOffset;
+    uint32_t srcBiasOffset;
+    uint32_t dstWeightHalfOff;
+    uint32_t dstBiasHalfOff;
+    uint32_t optWeightByteOff;
+    uint32_t useBias;
+    uint32_t activation;
+    uint32_t pad0;
+};
+static_assert(sizeof(GpuCynnlCoopLayerMeta) == 48);
 
 struct GpuChannelNorm {
     float    scale;
@@ -43,24 +70,11 @@ struct GpuChannelNorm {
 };
 static_assert(sizeof(GpuChannelNorm) == 16);
 
-struct GpuFp16LayerDesc {
-    uint32_t w_half_offset;
-    uint32_t b_half_offset;
-    uint32_t in_dim;
-    uint32_t out_dim;
-};
-static_assert(sizeof(GpuFp16LayerDesc) == 16);
-
-uint32_t findMemType(
-    const VkPhysicalDeviceMemoryProperties& props,
-    uint32_t type_bits,
-    VkMemoryPropertyFlags required) {
-    for (uint32_t i = 0; i < props.memoryTypeCount; ++i) {
-        if ((type_bits & (1u << i)) && (props.memoryTypes[i].propertyFlags & required) == required) {
-            return i;
-        }
-    }
-    return UINT32_MAX;
+inline uint32_t toCynnlActivationId(uint32_t cyntc_act, bool is_last) noexcept {
+    if (is_last) return static_cast<uint32_t>(cynnl::Activation::None);
+    return (cyntc_act == static_cast<uint32_t>(ActivationType::LeakyReLU))
+        ? static_cast<uint32_t>(cynnl::Activation::LeakyReLU)
+        : static_cast<uint32_t>(cynnl::Activation::HardSwish);
 }
 
 } // namespace
@@ -112,110 +126,58 @@ VulkanRuntime::~VulkanRuntime() {
 
 bool VulkanRuntime::init(const RuntimeCreateInfo& info, std::string* out_error) {
     shutdown();
-    if (info.device == VK_NULL_HANDLE || info.physical_device == VK_NULL_HANDLE) {
-        if (out_error) *out_error = "RuntimeCreateInfo requires non-null physical_device and device";
+    if (info.device == VK_NULL_HANDLE || info.physical_device == VK_NULL_HANDLE || info.instance == VK_NULL_HANDLE) {
+        if (out_error) *out_error = "RuntimeCreateInfo requires non-null instance, physical_device, and device";
         return false;
     }
 
-    physical_device_ = info.physical_device;
-    device_ = info.device;
+    cynnl::vk::ExternalVkContext ext{};
+    ext.instance = info.instance;
+    ext.physicalDevice = info.physical_device;
+    ext.device = info.device;
+    ext.computeQueueFamilyIndex = info.compute_queue_family;
+    ext.getInstanceProcAddr = info.get_instance_proc_addr;
 
-    PFN_vkGetDeviceProcAddr gdpa = info.get_device_proc_addr ? info.get_device_proc_addr : vkGetDeviceProcAddr;
-    if (!gdpa) {
-        if (out_error) *out_error = "Missing vkGetDeviceProcAddr";
-        device_ = VK_NULL_HANDLE;
+    auto ctx_res = cynnl::vk::VkContext::create(ext);
+    if (!ctx_res.ok()) {
+        if (out_error) *out_error = ctx_res.status().message;
         return false;
     }
-    volkLoadDeviceTable(&vk_table_, device_);
+    cynnl_ctx_.emplace(std::move(ctx_res.value()));
 
-    PFN_vkGetPhysicalDeviceMemoryProperties pfn_mem = vkGetPhysicalDeviceMemoryProperties;
-    PFN_vkGetPhysicalDeviceProperties2 pfn_props2 = vkGetPhysicalDeviceProperties2;
-    PFN_vkGetPhysicalDeviceFeatures2 pfn_feat2 = vkGetPhysicalDeviceFeatures2;
+    // Inherit full cross-vendor capability detection directly from CyNNL VkContext!
+    const auto& hc = cynnl_ctx_->capabilities();
+    caps_.device_name = hc.deviceName;
+    caps_.timestamp_period_ns = hc.timestampPeriodNs;
+    caps_.subgroup_size = hc.subgroupSize;
+    caps_.min_subgroup_size = hc.minSubgroupSize;
+    caps_.max_subgroup_size = hc.maxSubgroupSize;
+    caps_.supports_fp16 = hc.supportsFp16;
+    caps_.supports_dp4a = hc.supportsDp4a;
+    caps_.supports_float32_atomic_add = hc.supportsFloat32AtomicAdd;
+    caps_.supports_subgroup_size_control = info.enable_subgroup_size_control && hc.supportsSubgroupSizeControl;
+    caps_.coop_matrix_use_wave32_control =
+        caps_.supports_subgroup_size_control && hc.minSubgroupSize <= 32u && hc.maxSubgroupSize >= 32u;
+
+    const bool wave32_guaranteed =
+        caps_.coop_matrix_use_wave32_control ||
+        (hc.subgroupSize == 32u && hc.minSubgroupSize == 32u && hc.maxSubgroupSize == 32u);
+
+    caps_.supports_coop_matrix =
+        info.enable_coop_matrix && hc.canUseCoopMat16x16x16 && hc.coopMatSupportsFp16Accum && wave32_guaranteed;
+    caps_.supports_coop_vector = info.enable_coop_vector && hc.supportsCoopVec;
+    caps_.supports_coop_vec_optimal_layout =
+        caps_.supports_coop_vector && info.enable_buffer_device_address && hc.coopVecSupportsOptimalLayout;
+
+    // Query hardware ASTC sampling support (ARM64 Mali/Adreno/Apple)
     PFN_vkGetPhysicalDeviceFormatProperties pfn_fmt = vkGetPhysicalDeviceFormatProperties;
-    PFN_vkGetPhysicalDeviceCooperativeMatrixPropertiesKHR pfn_cm_props = vkGetPhysicalDeviceCooperativeMatrixPropertiesKHR;
     if (info.instance && info.get_instance_proc_addr) {
-        pfn_mem = reinterpret_cast<PFN_vkGetPhysicalDeviceMemoryProperties>(
-            info.get_instance_proc_addr(info.instance, "vkGetPhysicalDeviceMemoryProperties"));
-        pfn_props2 = reinterpret_cast<PFN_vkGetPhysicalDeviceProperties2>(
-            info.get_instance_proc_addr(info.instance, "vkGetPhysicalDeviceProperties2"));
-        pfn_feat2 = reinterpret_cast<PFN_vkGetPhysicalDeviceFeatures2>(
-            info.get_instance_proc_addr(info.instance, "vkGetPhysicalDeviceFeatures2"));
         pfn_fmt = reinterpret_cast<PFN_vkGetPhysicalDeviceFormatProperties>(
             info.get_instance_proc_addr(info.instance, "vkGetPhysicalDeviceFormatProperties"));
-        pfn_cm_props = reinterpret_cast<PFN_vkGetPhysicalDeviceCooperativeMatrixPropertiesKHR>(
-            info.get_instance_proc_addr(info.instance, "vkGetPhysicalDeviceCooperativeMatrixPropertiesKHR"));
-    }
-
-    if (pfn_mem) pfn_mem(physical_device_, &mem_props_);
-    bool compute_req_subgroup_ok = false;
-    if (pfn_props2) {
-        VkPhysicalDeviceSubgroupSizeControlProperties ssc_props{
-            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_PROPERTIES};
-        VkPhysicalDeviceSubgroupProperties sg_props{
-            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES};
-        sg_props.pNext = &ssc_props;
-        VkPhysicalDeviceProperties2 props2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
-        props2.pNext = &sg_props;
-        pfn_props2(physical_device_, &props2);
-
-        caps_.device_name = props2.properties.deviceName;
-        caps_.timestamp_period_ns = props2.properties.limits.timestampPeriod;
-        caps_.subgroup_size = sg_props.subgroupSize;
-        caps_.min_subgroup_size = ssc_props.minSubgroupSize > 0 ? ssc_props.minSubgroupSize : sg_props.subgroupSize;
-        caps_.max_subgroup_size = ssc_props.maxSubgroupSize > 0 ? ssc_props.maxSubgroupSize : sg_props.subgroupSize;
-        compute_req_subgroup_ok =
-            (ssc_props.requiredSubgroupSizeStages & VK_SHADER_STAGE_COMPUTE_BIT) != 0 &&
-            caps_.min_subgroup_size <= 32u && caps_.max_subgroup_size >= 32u;
-    }
-    if (pfn_feat2) {
-        VkPhysicalDeviceVulkan13Features feat13{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
-        VkPhysicalDeviceVulkan12Features feat12{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
-        feat12.pNext = &feat13;
-        VkPhysicalDeviceFeatures2 feat2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
-        feat2.pNext = &feat12;
-        pfn_feat2(physical_device_, &feat2);
-
-        caps_.supports_fp16 = (feat12.shaderFloat16 == VK_TRUE);
-        caps_.supports_dp4a = (feat13.shaderIntegerDotProduct == VK_TRUE) && (feat12.shaderInt8 == VK_TRUE);
-        caps_.supports_subgroup_size_control =
-            info.enable_subgroup_size_control &&
-            (feat13.subgroupSizeControl == VK_TRUE) &&
-            (feat13.computeFullSubgroups == VK_TRUE) &&
-            compute_req_subgroup_ok;
-
-        bool has_cm_16x16x16_f16 = false;
-        if (info.enable_coop_matrix && (feat12.shaderFloat16 == VK_TRUE) && pfn_cm_props) {
-            uint32_t cm_count = 0;
-            if (pfn_cm_props(physical_device_, &cm_count, nullptr) == VK_SUCCESS && cm_count > 0) {
-                std::vector<VkCooperativeMatrixPropertiesKHR> cm_props(
-                    cm_count, VkCooperativeMatrixPropertiesKHR{VK_STRUCTURE_TYPE_COOPERATIVE_MATRIX_PROPERTIES_KHR});
-                if (pfn_cm_props(physical_device_, &cm_count, cm_props.data()) == VK_SUCCESS) {
-                    for (const auto& m : cm_props) {
-                        if (m.MSize == 16u && m.NSize == 16u && m.KSize == 16u &&
-                            m.AType == VK_COMPONENT_TYPE_FLOAT16_KHR &&
-                            m.BType == VK_COMPONENT_TYPE_FLOAT16_KHR &&
-                            m.CType == VK_COMPONENT_TYPE_FLOAT16_KHR &&
-                            m.ResultType == VK_COMPONENT_TYPE_FLOAT16_KHR &&
-                            m.scope == VK_SCOPE_SUBGROUP_KHR) {
-                            has_cm_16x16x16_f16 = true;
-                            break;
-                        }
-                    }
-                }
-            }
-        }
-        // Our CoopMat tile kernel uses [numthreads(32,1,1)] (1 full Wave32 subgroup per 4x4 block).
-        // Require either explicit Wave32 subgroupSizeControl or native fixed subgroupSize == 32.
-        const bool wave32_guaranteed =
-            caps_.supports_subgroup_size_control ||
-            (caps_.subgroup_size == 32u && caps_.min_subgroup_size == 32u && caps_.max_subgroup_size == 32u);
-        caps_.coop_matrix_use_wave32_control = caps_.supports_subgroup_size_control;
-        caps_.supports_coop_matrix = has_cm_16x16x16_f16 && wave32_guaranteed;
-        caps_.supports_coop_vector = info.enable_coop_vector && (feat12.shaderFloat16 == VK_TRUE);
     }
     if (pfn_fmt) {
         VkFormatProperties fp{};
-        pfn_fmt(physical_device_, VK_FORMAT_ASTC_4x4_UNORM_BLOCK, &fp);
+        pfn_fmt(info.physical_device, VK_FORMAT_ASTC_4x4_UNORM_BLOCK, &fp);
         caps_.supports_astc_hw = (fp.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT) != 0;
     }
 
@@ -223,9 +185,7 @@ bool VulkanRuntime::init(const RuntimeCreateInfo& info, std::string* out_error) 
 }
 
 void VulkanRuntime::shutdown() {
-    device_ = VK_NULL_HANDLE;
-    physical_device_ = VK_NULL_HANDLE;
-    vk_table_ = {};
+    cynnl_ctx_.reset();
     caps_ = {};
 }
 
@@ -234,46 +194,65 @@ bool VulkanRuntime::createBuffer(
     VkBufferUsageFlags usage,
     VkMemoryPropertyFlags mem_flags,
     GpuBuffer& out_buf) const {
+    if (!cynnl_ctx_) return false;
+    const auto& tbl = cynnl_ctx_->table();
+    VkDevice dev = cynnl_ctx_->device();
+
+    out_buf = {};
     out_buf.size = std::max<VkDeviceSize>(size, 16);
     VkBufferCreateInfo bci{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
     bci.size = out_buf.size;
     bci.usage = usage;
     bci.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
-    if (vk_table_.vkCreateBuffer(device_, &bci, nullptr, &out_buf.buffer) != VK_SUCCESS) {
+    if (tbl.vkCreateBuffer(dev, &bci, nullptr, &out_buf.buffer) != VK_SUCCESS) {
+        out_buf = {};
         return false;
     }
 
     VkMemoryRequirements req{};
-    vk_table_.vkGetBufferMemoryRequirements(device_, out_buf.buffer, &req);
-    uint32_t idx = findMemType(mem_props_, req.memoryTypeBits, mem_flags);
-    if (idx == UINT32_MAX) {
-        idx = findMemType(mem_props_, req.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT);
+    tbl.vkGetBufferMemoryRequirements(dev, out_buf.buffer, &req);
+    auto idx_res = cynnl_ctx_->findMemoryType(req.memoryTypeBits, mem_flags);
+    if (!idx_res.ok()) {
+        idx_res = cynnl_ctx_->findMemoryType(req.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT);
     }
-    if (idx == UINT32_MAX) {
-        vk_table_.vkDestroyBuffer(device_, out_buf.buffer, nullptr);
+    if (!idx_res.ok()) {
+        tbl.vkDestroyBuffer(dev, out_buf.buffer, nullptr);
         out_buf = {};
         return false;
     }
 
+    const bool need_bda = (usage & VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT) != 0;
+    VkMemoryAllocateFlagsInfo flags_info{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO};
+    flags_info.flags = VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT;
+
     VkMemoryAllocateInfo mai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
     mai.allocationSize = req.size;
-    mai.memoryTypeIndex = idx;
-    if (vk_table_.vkAllocateMemory(device_, &mai, nullptr, &out_buf.memory) != VK_SUCCESS) {
-        vk_table_.vkDestroyBuffer(device_, out_buf.buffer, nullptr);
+    mai.memoryTypeIndex = idx_res.value();
+    if (need_bda) mai.pNext = &flags_info;
+
+    if (tbl.vkAllocateMemory(dev, &mai, nullptr, &out_buf.memory) != VK_SUCCESS) {
+        tbl.vkDestroyBuffer(dev, out_buf.buffer, nullptr);
         out_buf = {};
         return false;
     }
-    if (vk_table_.vkBindBufferMemory(device_, out_buf.buffer, out_buf.memory, 0) != VK_SUCCESS) {
+    if (tbl.vkBindBufferMemory(dev, out_buf.buffer, out_buf.memory, 0) != VK_SUCCESS) {
         destroyBuffer(out_buf);
         return false;
+    }
+    if (need_bda && tbl.vkGetBufferDeviceAddress != nullptr) {
+        VkBufferDeviceAddressInfo bdai{VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO};
+        bdai.buffer = out_buf.buffer;
+        out_buf.device_address = tbl.vkGetBufferDeviceAddress(dev, &bdai);
     }
     return true;
 }
 
 void VulkanRuntime::destroyBuffer(GpuBuffer& buf) const {
-    if (device_ == VK_NULL_HANDLE) return;
-    if (buf.buffer != VK_NULL_HANDLE) vk_table_.vkDestroyBuffer(device_, buf.buffer, nullptr);
-    if (buf.memory != VK_NULL_HANDLE) vk_table_.vkFreeMemory(device_, buf.memory, nullptr);
+    if (!cynnl_ctx_) return;
+    const auto& tbl = cynnl_ctx_->table();
+    VkDevice dev = cynnl_ctx_->device();
+    if (buf.buffer != VK_NULL_HANDLE) tbl.vkDestroyBuffer(dev, buf.buffer, nullptr);
+    if (buf.memory != VK_NULL_HANDLE) tbl.vkFreeMemory(dev, buf.memory, nullptr);
     buf = {};
 }
 
@@ -284,6 +263,10 @@ bool VulkanRuntime::createCompressedImage(
     VkFormat format,
     VkImageUsageFlags usage,
     GpuCompressedImage& out_img) const {
+    if (!cynnl_ctx_) return false;
+    const auto& tbl = cynnl_ctx_->table();
+    VkDevice dev = cynnl_ctx_->device();
+
     out_img = {};
     VkImageCreateInfo ici{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
     ici.imageType = VK_IMAGE_TYPE_2D;
@@ -297,29 +280,29 @@ bool VulkanRuntime::createCompressedImage(
     ici.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
     ici.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
 
-    if (vk_table_.vkCreateImage(device_, &ici, nullptr, &out_img.image) != VK_SUCCESS) {
+    if (tbl.vkCreateImage(dev, &ici, nullptr, &out_img.image) != VK_SUCCESS) {
         return false;
     }
 
     VkMemoryRequirements req{};
-    vk_table_.vkGetImageMemoryRequirements(device_, out_img.image, &req);
-    uint32_t idx = findMemType(mem_props_, req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-    if (idx == UINT32_MAX) {
-        idx = findMemType(mem_props_, req.memoryTypeBits, 0);
+    tbl.vkGetImageMemoryRequirements(dev, out_img.image, &req);
+    auto idx_res = cynnl_ctx_->findMemoryType(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    if (!idx_res.ok()) {
+        idx_res = cynnl_ctx_->findMemoryType(req.memoryTypeBits, 0);
     }
-    if (idx == UINT32_MAX) {
+    if (!idx_res.ok()) {
         destroyCompressedImage(out_img);
         return false;
     }
 
     VkMemoryAllocateInfo mai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
     mai.allocationSize = req.size;
-    mai.memoryTypeIndex = idx;
-    if (vk_table_.vkAllocateMemory(device_, &mai, nullptr, &out_img.memory) != VK_SUCCESS) {
+    mai.memoryTypeIndex = idx_res.value();
+    if (tbl.vkAllocateMemory(dev, &mai, nullptr, &out_img.memory) != VK_SUCCESS) {
         destroyCompressedImage(out_img);
         return false;
     }
-    if (vk_table_.vkBindImageMemory(device_, out_img.image, out_img.memory, 0) != VK_SUCCESS) {
+    if (tbl.vkBindImageMemory(dev, out_img.image, out_img.memory, 0) != VK_SUCCESS) {
         destroyCompressedImage(out_img);
         return false;
     }
@@ -329,7 +312,7 @@ bool VulkanRuntime::createCompressedImage(
     vci.viewType = VK_IMAGE_VIEW_TYPE_2D;
     vci.format = format;
     vci.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, ici.mipLevels, 0, 1};
-    if (vk_table_.vkCreateImageView(device_, &vci, nullptr, &out_img.view) != VK_SUCCESS) {
+    if (tbl.vkCreateImageView(dev, &vci, nullptr, &out_img.view) != VK_SUCCESS) {
         destroyCompressedImage(out_img);
         return false;
     }
@@ -342,10 +325,12 @@ bool VulkanRuntime::createCompressedImage(
 }
 
 void VulkanRuntime::destroyCompressedImage(GpuCompressedImage& img) const {
-    if (device_ == VK_NULL_HANDLE) return;
-    if (img.view != VK_NULL_HANDLE) vk_table_.vkDestroyImageView(device_, img.view, nullptr);
-    if (img.image != VK_NULL_HANDLE) vk_table_.vkDestroyImage(device_, img.image, nullptr);
-    if (img.memory != VK_NULL_HANDLE) vk_table_.vkFreeMemory(device_, img.memory, nullptr);
+    if (!cynnl_ctx_) return;
+    const auto& tbl = cynnl_ctx_->table();
+    VkDevice dev = cynnl_ctx_->device();
+    if (img.view != VK_NULL_HANDLE) tbl.vkDestroyImageView(dev, img.view, nullptr);
+    if (img.image != VK_NULL_HANDLE) tbl.vkDestroyImage(dev, img.image, nullptr);
+    if (img.memory != VK_NULL_HANDLE) tbl.vkFreeMemory(dev, img.memory, nullptr);
     img = {};
 }
 
@@ -356,9 +341,18 @@ bool VulkanRuntime::uploadAsset(
     GpuAsset& out_gpu_asset,
     bool apply_denorm,
     std::string* out_error) const {
+    if (!cynnl_ctx_) {
+        if (out_error) *out_error = "VulkanRuntime not initialized";
+        return false;
+    }
     if (auto vr = validateAsset(asset); !vr) {
         if (out_error) *out_error = vr.error;
         return false;
+    }
+
+    const CntcMlpHeader* active_mlp = asset.findMlp(asset.grid_header.mlp_id);
+    if (!active_mlp) {
+        active_mlp = &asset.mlp_headers[0];
     }
 
     GpuAssetInfoUbo info_ubo{};
@@ -366,93 +360,185 @@ bool VulkanRuntime::uploadAsset(
     info_ubo.height = asset.header.height;
     info_ubo.num_channels = asset.header.num_channels;
     info_ubo.num_mips = static_cast<uint32_t>(asset.mip_grids.size());
-    uint32_t mlp_slot = 0;
-    for (uint32_t i = 0; i < asset.mlp_headers.size(); ++i) {
-        if (asset.mlp_headers[i].mlp_id == asset.grid_header.mlp_id) {
-            mlp_slot = i;
-            break;
-        }
-    }
-    info_ubo.mlp_id = mlp_slot;
+    info_ubo.mlp_id = 0u;
     info_ubo.latent_format = asset.grid_header.latent_format;
     info_ubo.grid0_channels = asset.grid_header.grid0_channels;
     info_ubo.grid1_channels = asset.grid_header.grid1_channels;
     info_ubo.pos_encoding_dims = asset.grid_header.pos_encoding_dims;
     info_ubo.apply_denorm = apply_denorm ? 1u : 0u;
+    info_ubo.num_layers = active_mlp->num_layers;
+    info_ubo.weight_format = active_mlp->weight_format;
 
-    std::vector<GpuMlpHeader> gpu_mlps(asset.mlp_headers.size());
-    std::vector<GpuFp16LayerDesc> fp16_layers(asset.mlp_headers.size() * kMaxLayers);
-    std::vector<uint16_t> fp16_weights;
-    std::vector<uint16_t> fp16_biases;
+    // Unpack active MLP directly into CyNNL's inline & cooperative parameter layouts
+    const uint8_t* mlp_base = asset.mlp_payload.data() + active_mlp->data_offset;
+    CntcLayerMeta metas[kMaxLayers]{};
+    std::memcpy(metas, mlp_base, sizeof(metas));
+    const auto wfmt = static_cast<WeightFormat>(active_mlp->weight_format);
 
-    for (size_t i = 0; i < asset.mlp_headers.size(); ++i) {
-        const auto& src = asset.mlp_headers[i];
-        auto& dst = gpu_mlps[i];
-        dst.mlp_id = src.mlp_id;
-        dst.weight_format = src.weight_format;
-        dst.activation = src.activation;
-        dst.num_layers = src.num_layers;
-        for (int k = 0; k < 5; ++k) dst.layer_dims[k] = src.layer_dims[k];
-        dst.data_offset = src.data_offset;
-        dst.data_size = src.data_size;
+    const uint32_t num_layers = active_mlp->num_layers;
+    std::vector<GpuCynnlLayerDesc> cynnl_layers(num_layers);
+    std::vector<uint16_t> cynnl_fp16_params;
+    std::vector<float> cynnl_float_params;
+    std::vector<uint8_t> cynnl_int8_weights;
+    std::vector<float> cynnl_int8_scales;
 
-        // Build contiguous dequantized FP16 weight & bias cache for CoopMat / CoopVec
-        const uint8_t* mlp_base = asset.mlp_payload.data() + src.data_offset;
-        CntcLayerMeta metas[kMaxLayers]{};
-        std::memcpy(metas, mlp_base, sizeof(metas));
-        const auto wfmt = static_cast<WeightFormat>(src.weight_format);
+    std::vector<GpuCynnlCoopLayerMeta> coop_layers(num_layers);
+    std::vector<uint16_t> coop_fp16_weights;
+    std::vector<uint16_t> coop_fp16_biases;
+    std::vector<uint64_t> coop_opt_sizes(num_layers, 0);
 
-        for (uint32_t l = 0; l < src.num_layers && l < kMaxLayers; ++l) {
-            const uint32_t in_dim = src.layer_dims[l];
-            const uint32_t out_dim = src.layer_dims[l + 1];
-            const auto& meta = metas[l];
-            const uint8_t* w_ptr = mlp_base + meta.weights_offset;
-            const float* scales = reinterpret_cast<const float*>(mlp_base + meta.scales_offset);
-            const float* biases = reinterpret_cast<const float*>(mlp_base + meta.biases_offset);
+    bool use_opt_layout = caps_.supports_coop_vec_optimal_layout;
+    uint32_t opt_byte_cursor = 0;
 
-            const uint32_t padded_in = (in_dim + 15u) & ~15u;
-            const uint32_t padded_out = (out_dim + 15u) & ~15u;
+    for (uint32_t l = 0; l < num_layers; ++l) {
+        const uint32_t in_dim = active_mlp->layer_dims[l];
+        const uint32_t out_dim = active_mlp->layer_dims[l + 1];
+        const bool is_last = (l + 1u == num_layers);
+        const uint32_t act_id = toCynnlActivationId(active_mlp->activation, is_last);
 
-            // Align weight/bias offsets to 8 halfs (16 bytes) for optimal CoopMat/CoopVec vector loads
-            while ((fp16_weights.size() & 7u) != 0u) fp16_weights.push_back(0);
-            while ((fp16_biases.size() & 7u) != 0u) fp16_biases.push_back(0);
+        const auto& meta = metas[l];
+        const uint8_t* w_ptr = mlp_base + meta.weights_offset;
+        const float* scales = reinterpret_cast<const float*>(mlp_base + meta.scales_offset);
+        const float* biases = reinterpret_cast<const float*>(mlp_base + meta.biases_offset);
 
-            auto& fl = fp16_layers[i * kMaxLayers + l];
-            fl.w_half_offset = static_cast<uint32_t>(fp16_weights.size());
-            fl.b_half_offset = static_cast<uint32_t>(fp16_biases.size());
-            fl.in_dim = padded_in;
-            fl.out_dim = out_dim;
+        // 1) CyNNL inline layout (FP16 + DP4a)
+        while ((cynnl_float_params.size() & 1u) != 0u) {
+            cynnl_float_params.push_back(0.0f);
+            cynnl_fp16_params.push_back(0);
+        }
+        const uint32_t w_elem_off = static_cast<uint32_t>(cynnl_float_params.size());
+        const uint32_t q_row_stride = (in_dim + 3u) & ~3u;
+        const uint32_t q_byte_off = static_cast<uint32_t>(cynnl_int8_weights.size());
+        const uint32_t q_scale_off = static_cast<uint32_t>(cynnl_int8_scales.size());
 
-            fp16_weights.reserve(fp16_weights.size() + padded_out * padded_in);
-            for (uint32_t o = 0; o < padded_out; ++o) {
-                if (o < out_dim) {
-                    const float ws = scales[o];
-                    for (uint32_t k = 0; k < padded_in; ++k) {
-                        if (k < in_dim) {
-                            if (wfmt == WeightFormat::Float16) {
-                                uint16_t hw = 0;
-                                std::memcpy(&hw, w_ptr + (o * in_dim + k) * 2u, sizeof(uint16_t));
-                                fp16_weights.push_back(hw);
-                            } else {
-                                const int8_t qi = static_cast<int8_t>(w_ptr[o * in_dim + k]);
-                                fp16_weights.push_back(floatToHalf(static_cast<float>(qi) * ws));
-                            }
-                        } else {
-                            fp16_weights.push_back(0);
-                        }
-                    }
-                    fp16_biases.push_back(floatToHalf(biases[o]));
+        for (uint32_t o = 0; o < out_dim; ++o) {
+            const float ws = scales[o];
+            cynnl_int8_scales.push_back(ws);
+            for (uint32_t k = 0; k < in_dim; ++k) {
+                float wf = 0.0f;
+                uint16_t wh = 0;
+                int8_t wi = 0;
+                if (wfmt == WeightFormat::Float16) {
+                    std::memcpy(&wh, w_ptr + (o * in_dim + k) * 2u, sizeof(uint16_t));
+                    wf = cynnl::halfBitsToFloat(wh);
                 } else {
-                    for (uint32_t k = 0; k < padded_in; ++k) {
-                        fp16_weights.push_back(0);
-                    }
-                    fp16_biases.push_back(0);
+                    wi = static_cast<int8_t>(w_ptr[o * in_dim + k]);
+                    wf = static_cast<float>(wi) * ws;
+                    wh = cynnl::floatToHalfBits(wf);
                 }
+                cynnl_float_params.push_back(wf);
+                cynnl_fp16_params.push_back(wh);
+                cynnl_int8_weights.push_back(static_cast<uint8_t>(wi));
+            }
+            for (uint32_t k = in_dim; k < q_row_stride; ++k) {
+                cynnl_int8_weights.push_back(0);
             }
         }
+
+        const uint32_t b_elem_off = static_cast<uint32_t>(cynnl_float_params.size());
+        for (uint32_t o = 0; o < out_dim; ++o) {
+            cynnl_float_params.push_back(biases[o]);
+            cynnl_fp16_params.push_back(cynnl::floatToHalfBits(biases[o]));
+        }
+
+        auto& dl = cynnl_layers[l];
+        dl.inDim = in_dim;
+        dl.outDim = out_dim;
+        dl.weightOffset = w_elem_off;
+        dl.biasOffset = b_elem_off;
+        dl.activation = act_id;
+        dl.useBias = 1u;
+        dl.quantWeightByteOff = q_byte_off;
+        dl.quantScaleOffset = q_scale_off;
+        dl.quantRowStride = q_row_stride;
+
+        // 2) CyNNL cooperative 16x16-aligned layout (CoopMat + CoopVec RowMajor/InferencingOptimal)
+        const uint32_t pad_in = cynnl::alignUp16(in_dim);
+        const uint32_t pad_out = cynnl::alignUp16(out_dim);
+
+        while ((coop_fp16_weights.size() & 7u) != 0u) coop_fp16_weights.push_back(0);
+        while ((coop_fp16_biases.size() & 7u) != 0u) coop_fp16_biases.push_back(0);
+
+        const uint32_t cw_off = static_cast<uint32_t>(coop_fp16_weights.size());
+        const uint32_t cb_off = static_cast<uint32_t>(coop_fp16_biases.size());
+
+        for (uint32_t o = 0; o < pad_out; ++o) {
+            if (o < out_dim) {
+                const float ws = scales[o];
+                for (uint32_t k = 0; k < pad_in; ++k) {
+                    if (k < in_dim) {
+                        if (wfmt == WeightFormat::Float16) {
+                            uint16_t hw = 0;
+                            std::memcpy(&hw, w_ptr + (o * in_dim + k) * 2u, sizeof(uint16_t));
+                            coop_fp16_weights.push_back(hw);
+                        } else {
+                            const int8_t qi = static_cast<int8_t>(w_ptr[o * in_dim + k]);
+                            coop_fp16_weights.push_back(cynnl::floatToHalfBits(static_cast<float>(qi) * ws));
+                        }
+                    } else {
+                        coop_fp16_weights.push_back(0);
+                    }
+                }
+                coop_fp16_biases.push_back(cynnl::floatToHalfBits(biases[o]));
+            } else {
+                for (uint32_t k = 0; k < pad_in; ++k) coop_fp16_weights.push_back(0);
+                coop_fp16_biases.push_back(0);
+            }
+        }
+
+        uint64_t opt_sz = static_cast<uint64_t>(pad_out) * pad_in * sizeof(uint16_t);
+#ifdef VK_NV_COOPERATIVE_VECTOR_EXTENSION_NAME
+        if (use_opt_layout && cynnl_ctx_->table().vkConvertCooperativeVectorMatrixNV != nullptr) {
+            size_t queried = 0;
+            VkConvertCooperativeVectorMatrixInfoNV qi{
+                VK_STRUCTURE_TYPE_CONVERT_COOPERATIVE_VECTOR_MATRIX_INFO_NV};
+            qi.srcSize = static_cast<size_t>(pad_out) * pad_in * sizeof(uint16_t);
+            qi.srcData.hostAddress = nullptr;
+            qi.pDstSize = &queried;
+            qi.dstData.hostAddress = nullptr;
+            qi.srcComponentType = VK_COMPONENT_TYPE_FLOAT16_KHR;
+            qi.dstComponentType = VK_COMPONENT_TYPE_FLOAT16_KHR;
+            qi.numRows = pad_out;
+            qi.numColumns = pad_in;
+            qi.srcLayout = VK_COOPERATIVE_VECTOR_MATRIX_LAYOUT_ROW_MAJOR_NV;
+            qi.srcStride = static_cast<size_t>(pad_in) * sizeof(uint16_t);
+            qi.dstLayout = VK_COOPERATIVE_VECTOR_MATRIX_LAYOUT_INFERENCING_OPTIMAL_NV;
+            qi.dstStride = 0;
+            if (cynnl_ctx_->table().vkConvertCooperativeVectorMatrixNV(cynnl_ctx_->device(), &qi) == VK_SUCCESS &&
+                queried > 0) {
+                opt_sz = static_cast<uint64_t>(queried);
+            } else {
+                use_opt_layout = false;
+            }
+        }
+#endif
+        coop_opt_sizes[l] = opt_sz;
+
+        auto& cl = coop_layers[l];
+        cl.inDim = in_dim;
+        cl.outDim = out_dim;
+        cl.paddedIn = pad_in;
+        cl.paddedOut = pad_out;
+        cl.srcWeightOffset = w_elem_off;
+        cl.srcBiasOffset = b_elem_off;
+        cl.dstWeightHalfOff = cw_off;
+        cl.dstBiasHalfOff = cb_off;
+        cl.optWeightByteOff = opt_byte_cursor;
+        cl.useBias = 1u;
+        cl.activation = act_id;
+
+        opt_byte_cursor = static_cast<uint32_t>(cynnl::alignUp64(opt_byte_cursor + opt_sz, 64ull));
     }
-    if (fp16_weights.empty()) fp16_weights.resize(8, 0);
-    if (fp16_biases.empty()) fp16_biases.resize(8, 0);
+
+    if (cynnl_fp16_params.empty()) cynnl_fp16_params.resize(8, 0);
+    if (cynnl_float_params.empty()) cynnl_float_params.resize(4, 0.0f);
+    if (cynnl_int8_weights.empty()) cynnl_int8_weights.resize(16, 0);
+    if (cynnl_int8_scales.empty()) cynnl_int8_scales.resize(4, 1.0f);
+    if (coop_fp16_weights.empty()) coop_fp16_weights.resize(8, 0);
+    if (coop_fp16_biases.empty()) coop_fp16_biases.resize(8, 0);
+    // Ensure even byte count for 32-bit aligned ByteAddressBuffer reads
+    if ((cynnl_fp16_params.size() & 1u) != 0u) cynnl_fp16_params.push_back(0);
+    while ((cynnl_int8_weights.size() & 3u) != 0u) cynnl_int8_weights.push_back(0);
 
     std::vector<GpuChannelNorm> ch_norms(kMaxChannels);
     for (auto& cn : ch_norms) {
@@ -477,26 +563,35 @@ bool VulkanRuntime::uploadAsset(
         0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF
     };
 
+    const auto& tbl = cynnl_ctx_->table();
+    VkDevice dev = cynnl_ctx_->device();
+
     VkCommandBufferAllocateInfo cbai{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
     cbai.commandPool = cmd_pool;
     cbai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
     cbai.commandBufferCount = 1;
     VkCommandBuffer cmd = VK_NULL_HANDLE;
-    vk_table_.vkAllocateCommandBuffers(device_, &cbai, &cmd);
+    tbl.vkAllocateCommandBuffers(dev, &cbai, &cmd);
 
     const auto dev_flags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
     const auto host_flags = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+    const VkBufferUsageFlags bda_flag = use_opt_layout ? VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT : 0u;
 
-    std::vector<GpuBuffer> stagings;
+    struct PendingCopy {
+        GpuBuffer staging;
+        VkBuffer dst;
+        VkDeviceSize size;
+    };
+    std::vector<PendingCopy> copies;
     auto stageUpload = [&](GpuBuffer& dst, VkBufferUsageFlags usage, const void* data, VkDeviceSize sz) -> bool {
         if (!createBuffer(sz, usage | VK_BUFFER_USAGE_TRANSFER_DST_BIT, dev_flags, dst)) return false;
         GpuBuffer stg{};
         if (!createBuffer(sz, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, host_flags, stg)) return false;
         void* p = nullptr;
-        vk_table_.vkMapMemory(device_, stg.memory, 0, sz, 0, &p);
+        tbl.vkMapMemory(dev, stg.memory, 0, sz, 0, &p);
         std::memcpy(p, data, static_cast<size_t>(sz));
-        vk_table_.vkUnmapMemory(device_, stg.memory);
-        stagings.push_back(stg);
+        tbl.vkUnmapMemory(dev, stg.memory);
+        copies.push_back({stg, dst.buffer, sz});
         return true;
     };
 
@@ -504,10 +599,6 @@ bool VulkanRuntime::uploadAsset(
     ok = ok && stageUpload(out_gpu_asset.asset_info_ubo, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, &info_ubo, sizeof(info_ubo));
     ok = ok && stageUpload(out_gpu_asset.mip_grids_ssbo, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
                            asset.mip_grids.data(), asset.mip_grids.size() * sizeof(CntcMipGridDesc));
-    ok = ok && stageUpload(out_gpu_asset.mlp_headers_ssbo, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
-                           gpu_mlps.data(), gpu_mlps.size() * sizeof(GpuMlpHeader));
-    ok = ok && stageUpload(out_gpu_asset.mlp_payload_ssbo, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
-                           asset.mlp_payload.data(), asset.mlp_payload.size());
     ok = ok && stageUpload(out_gpu_asset.latent_ssbo, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
                            asset.latent_data.data(), asset.latent_data.size());
     ok = ok && stageUpload(out_gpu_asset.channel_norms_ssbo, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
@@ -515,42 +606,98 @@ bool VulkanRuntime::uploadAsset(
     ok = ok && stageUpload(out_gpu_asset.bc7_hints_ssbo, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
                            has_hints ? hints_tbl.payload.data() : kDummyHints,
                            has_hints ? hints_tbl.payload.size() : sizeof(kDummyHints));
-    ok = ok && stageUpload(out_gpu_asset.fp16_layers_ssbo, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
-                           fp16_layers.data(), fp16_layers.size() * sizeof(GpuFp16LayerDesc));
-    ok = ok && stageUpload(out_gpu_asset.fp16_weights_ssbo, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
-                           fp16_weights.data(), fp16_weights.size() * sizeof(uint16_t));
+
+    ok = ok && stageUpload(out_gpu_asset.cynnl_layers_ssbo, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+                           cynnl_layers.data(), cynnl_layers.size() * sizeof(GpuCynnlLayerDesc));
+    ok = ok && stageUpload(out_gpu_asset.cynnl_fp16_params_ssbo, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+                           cynnl_fp16_params.data(), cynnl_fp16_params.size() * sizeof(uint16_t));
+    ok = ok && stageUpload(out_gpu_asset.cynnl_int8_weights_ssbo, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+                           cynnl_int8_weights.data(), cynnl_int8_weights.size());
+    ok = ok && stageUpload(out_gpu_asset.cynnl_int8_scales_ssbo, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+                           cynnl_int8_scales.data(), cynnl_int8_scales.size() * sizeof(float));
+    ok = ok && stageUpload(out_gpu_asset.cynnl_float_params_ssbo, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+                           cynnl_float_params.data(), cynnl_float_params.size() * sizeof(float));
+
+    ok = ok && stageUpload(out_gpu_asset.coop_layers_ssbo, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+                           coop_layers.data(), coop_layers.size() * sizeof(GpuCynnlCoopLayerMeta));
+    ok = ok && stageUpload(out_gpu_asset.fp16_weights_ssbo, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | bda_flag,
+                           coop_fp16_weights.data(), coop_fp16_weights.size() * sizeof(uint16_t));
     ok = ok && stageUpload(out_gpu_asset.fp16_biases_ssbo, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
-                           fp16_biases.data(), fp16_biases.size() * sizeof(uint16_t));
+                           coop_fp16_biases.data(), coop_fp16_biases.size() * sizeof(uint16_t));
+
+    if (ok && use_opt_layout && opt_byte_cursor > 0u) {
+        if (!createBuffer(opt_byte_cursor,
+                          VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
+                          dev_flags,
+                          out_gpu_asset.coopvec_opt_weights_ssbo)) {
+            use_opt_layout = false;
+        }
+    }
 
     if (ok) {
         VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
         bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-        vk_table_.vkBeginCommandBuffer(cmd, &bi);
+        tbl.vkBeginCommandBuffer(cmd, &bi);
 
-        GpuBuffer* dsts[10] = {
-            &out_gpu_asset.asset_info_ubo, &out_gpu_asset.mip_grids_ssbo,
-            &out_gpu_asset.mlp_headers_ssbo, &out_gpu_asset.mlp_payload_ssbo,
-            &out_gpu_asset.latent_ssbo, &out_gpu_asset.channel_norms_ssbo,
-            &out_gpu_asset.bc7_hints_ssbo, &out_gpu_asset.fp16_layers_ssbo,
-            &out_gpu_asset.fp16_weights_ssbo, &out_gpu_asset.fp16_biases_ssbo
-        };
-        for (size_t i = 0; i < 10; ++i) {
-            VkBufferCopy copy{0, 0, stagings[i].size};
-            vk_table_.vkCmdCopyBuffer(cmd, stagings[i].buffer, dsts[i]->buffer, 1, &copy);
+        for (const auto& c : copies) {
+            VkBufferCopy copy{0, 0, c.size};
+            tbl.vkCmdCopyBuffer(cmd, c.staging.buffer, c.dst, 1, &copy);
         }
-        vk_table_.vkEndCommandBuffer(cmd);
+
+#ifdef VK_NV_COOPERATIVE_VECTOR_EXTENSION_NAME
+        // Convert RowMajor FP16 weights -> hardware InferencingOptimal layout directly on GPU!
+        if (use_opt_layout &&
+            tbl.vkCmdConvertCooperativeVectorMatrixNV != nullptr &&
+            out_gpu_asset.fp16_weights_ssbo.device_address != 0 &&
+            out_gpu_asset.coopvec_opt_weights_ssbo.device_address != 0) {
+            cynnl_ctx_->barrierTransferToCompute(cmd);
+
+            std::vector<VkConvertCooperativeVectorMatrixInfoNV> cinfos(num_layers);
+            std::vector<size_t> dst_sizes(num_layers);
+            for (uint32_t l = 0; l < num_layers; ++l) {
+                const auto& cl = coop_layers[l];
+                dst_sizes[l] = static_cast<size_t>(coop_opt_sizes[l]);
+                VkConvertCooperativeVectorMatrixInfoNV ci{
+                    VK_STRUCTURE_TYPE_CONVERT_COOPERATIVE_VECTOR_MATRIX_INFO_NV};
+                ci.srcSize = static_cast<size_t>(cl.paddedOut) * cl.paddedIn * sizeof(uint16_t);
+                ci.srcData.deviceAddress = out_gpu_asset.fp16_weights_ssbo.device_address +
+                    static_cast<VkDeviceAddress>(cl.dstWeightHalfOff) * sizeof(uint16_t);
+                ci.pDstSize = &dst_sizes[l];
+                ci.dstData.deviceAddress = out_gpu_asset.coopvec_opt_weights_ssbo.device_address +
+                    static_cast<VkDeviceAddress>(cl.optWeightByteOff);
+                ci.srcComponentType = VK_COMPONENT_TYPE_FLOAT16_KHR;
+                ci.dstComponentType = VK_COMPONENT_TYPE_FLOAT16_KHR;
+                ci.numRows = cl.paddedOut;
+                ci.numColumns = cl.paddedIn;
+                ci.srcLayout = VK_COOPERATIVE_VECTOR_MATRIX_LAYOUT_ROW_MAJOR_NV;
+                ci.srcStride = static_cast<size_t>(cl.paddedIn) * sizeof(uint16_t);
+                ci.dstLayout = VK_COOPERATIVE_VECTOR_MATRIX_LAYOUT_INFERENCING_OPTIMAL_NV;
+                ci.dstStride = 0;
+                cinfos[l] = ci;
+            }
+            tbl.vkCmdConvertCooperativeVectorMatrixNV(cmd, num_layers, cinfos.data());
+            cynnl_ctx_->barrierComputeToCompute(cmd);
+        } else {
+            use_opt_layout = false;
+        }
+#else
+        use_opt_layout = false;
+#endif
+
+        tbl.vkEndCommandBuffer(cmd);
 
         VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
         si.commandBufferCount = 1;
         si.pCommandBuffers = &cmd;
-        vk_table_.vkQueueSubmit(transfer_queue, 1, &si, VK_NULL_HANDLE);
-        vk_table_.vkQueueWaitIdle(transfer_queue);
+        tbl.vkQueueSubmit(transfer_queue, 1, &si, VK_NULL_HANDLE);
+        tbl.vkQueueWaitIdle(transfer_queue);
 
         out_gpu_asset.width = asset.header.width;
         out_gpu_asset.height = asset.header.height;
         out_gpu_asset.num_channels = asset.header.num_channels;
         out_gpu_asset.num_mips = static_cast<uint32_t>(asset.mip_grids.size());
         out_gpu_asset.has_bc7_hints = has_hints;
+        out_gpu_asset.coopvec_optimal_layout = use_opt_layout;
         out_gpu_asset.textures = asset.textures;
         out_gpu_asset.bc7_hints_table = std::move(hints_tbl);
     } else {
@@ -558,22 +705,26 @@ bool VulkanRuntime::uploadAsset(
         if (out_error) *out_error = "Failed to allocate Vulkan GPU buffers for CntcAsset";
     }
 
-    for (auto& stg : stagings) destroyBuffer(stg);
-    vk_table_.vkFreeCommandBuffers(device_, cmd_pool, 1, &cmd);
+    for (auto& c : copies) destroyBuffer(c.staging);
+    tbl.vkFreeCommandBuffers(dev, cmd_pool, 1, &cmd);
     return ok;
 }
 
 void VulkanRuntime::destroyAsset(GpuAsset& gpu_asset) const {
     destroyBuffer(gpu_asset.asset_info_ubo);
     destroyBuffer(gpu_asset.mip_grids_ssbo);
-    destroyBuffer(gpu_asset.mlp_headers_ssbo);
-    destroyBuffer(gpu_asset.mlp_payload_ssbo);
     destroyBuffer(gpu_asset.latent_ssbo);
     destroyBuffer(gpu_asset.channel_norms_ssbo);
     destroyBuffer(gpu_asset.bc7_hints_ssbo);
-    destroyBuffer(gpu_asset.fp16_layers_ssbo);
+    destroyBuffer(gpu_asset.cynnl_layers_ssbo);
+    destroyBuffer(gpu_asset.cynnl_fp16_params_ssbo);
+    destroyBuffer(gpu_asset.cynnl_int8_weights_ssbo);
+    destroyBuffer(gpu_asset.cynnl_int8_scales_ssbo);
+    destroyBuffer(gpu_asset.cynnl_float_params_ssbo);
+    destroyBuffer(gpu_asset.coop_layers_ssbo);
     destroyBuffer(gpu_asset.fp16_weights_ssbo);
     destroyBuffer(gpu_asset.fp16_biases_ssbo);
+    destroyBuffer(gpu_asset.coopvec_opt_weights_ssbo);
     gpu_asset = {};
 }
 

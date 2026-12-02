@@ -1,8 +1,11 @@
 #include "trainer_internal.hpp"
 #include <cyntc/core/decoder_cpu.hpp>
 
-#include <volk.h>
+#include <cynnl/vk/buffer.hpp>
+#include <cynnl/vk/context.hpp>
+
 #include "train_step_spv.hpp"
+#include "train_step_atomicf32_spv.hpp"
 #include "train_adam_spv.hpp"
 
 #include <algorithm>
@@ -75,78 +78,6 @@ struct GpuAdamPushConstants {
     uint32_t zero_grad;
 };
 
-struct VkBuf {
-    VkBuffer buffer = VK_NULL_HANDLE;
-    VkDeviceMemory memory = VK_NULL_HANDLE;
-    VkDeviceSize size = 0;
-};
-
-uint32_t findMemoryType(
-    const VkPhysicalDeviceMemoryProperties& mem_props,
-    uint32_t type_bits,
-    VkMemoryPropertyFlags required) {
-    for (uint32_t i = 0; i < mem_props.memoryTypeCount; ++i) {
-        if ((type_bits & (1u << i)) && (mem_props.memoryTypes[i].propertyFlags & required) == required) {
-            return i;
-        }
-    }
-    return UINT32_MAX;
-}
-
-bool createBuffer(
-    const VolkDeviceTable& dvk,
-    VkDevice device,
-    const VkPhysicalDeviceMemoryProperties& mem_props,
-    VkDeviceSize size,
-    VkBufferUsageFlags usage,
-    VkMemoryPropertyFlags mem_flags,
-    VkBuf& out_buf) {
-    out_buf.size = std::max<VkDeviceSize>(size, 16);
-    VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
-    bi.size = out_buf.size;
-    bi.usage = usage;
-    bi.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
-    if (dvk.vkCreateBuffer(device, &bi, nullptr, &out_buf.buffer) != VK_SUCCESS) {
-        return false;
-    }
-
-    VkMemoryRequirements req{};
-    dvk.vkGetBufferMemoryRequirements(device, out_buf.buffer, &req);
-    uint32_t mem_idx = findMemoryType(mem_props, req.memoryTypeBits, mem_flags);
-    if (mem_idx == UINT32_MAX) {
-        // Fallback to any host-visible memory if device-local not found
-        mem_idx = findMemoryType(mem_props, req.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT);
-    }
-    if (mem_idx == UINT32_MAX) {
-        dvk.vkDestroyBuffer(device, out_buf.buffer, nullptr);
-        out_buf.buffer = VK_NULL_HANDLE;
-        return false;
-    }
-
-    VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
-    ai.allocationSize = req.size;
-    ai.memoryTypeIndex = mem_idx;
-    if (dvk.vkAllocateMemory(device, &ai, nullptr, &out_buf.memory) != VK_SUCCESS) {
-        dvk.vkDestroyBuffer(device, out_buf.buffer, nullptr);
-        out_buf.buffer = VK_NULL_HANDLE;
-        return false;
-    }
-    if (dvk.vkBindBufferMemory(device, out_buf.buffer, out_buf.memory, 0) != VK_SUCCESS) {
-        dvk.vkFreeMemory(device, out_buf.memory, nullptr);
-        dvk.vkDestroyBuffer(device, out_buf.buffer, nullptr);
-        out_buf.memory = VK_NULL_HANDLE;
-        out_buf.buffer = VK_NULL_HANDLE;
-        return false;
-    }
-    return true;
-}
-
-void destroyBuffer(const VolkDeviceTable& dvk, VkDevice device, VkBuf& buf) {
-    if (buf.buffer != VK_NULL_HANDLE) dvk.vkDestroyBuffer(device, buf.buffer, nullptr);
-    if (buf.memory != VK_NULL_HANDLE) dvk.vkFreeMemory(device, buf.memory, nullptr);
-    buf = {};
-}
-
 bool pickComputeDevice(VkInstance instance, VkPhysicalDevice& out_pd, uint32_t& out_qfam, std::string& out_name) {
     uint32_t count = 0;
     if (vkEnumeratePhysicalDevices(instance, &count, nullptr) != VK_SUCCESS || count == 0) {
@@ -160,7 +91,7 @@ bool pickComputeDevice(VkInstance instance, VkPhysicalDevice& out_pd, uint32_t& 
     for (auto pd : devices) {
         VkPhysicalDeviceProperties props{};
         vkGetPhysicalDeviceProperties(pd, &props);
-        if (props.apiVersion < VK_API_VERSION_1_2) continue;
+        if (props.apiVersion < VK_API_VERSION_1_3) continue;
 
         if (dev_filter && dev_filter[0] != '\0') {
             std::string dname = props.deviceName;
@@ -256,9 +187,43 @@ TrainedParams trainOnGpuVulkan(const PreparedTrainingData& prep) {
     uint32_t qfam = 0;
     if (!pickComputeDevice(instance, phys_dev, qfam, out.device_name)) {
         vkDestroyInstance(instance, nullptr);
-        out.error = "No Vulkan 1.2+ compute device found";
+        out.error = "No Vulkan 1.3+ compute device found";
         return out;
     }
+
+    // Check optional VK_EXT_shader_atomic_float & Vulkan 1.3 synchronization2 for CyNNL VkContext
+    uint32_t ext_count = 0;
+    vkEnumerateDeviceExtensionProperties(phys_dev, nullptr, &ext_count, nullptr);
+    std::vector<VkExtensionProperties> exts(ext_count);
+    vkEnumerateDeviceExtensionProperties(phys_dev, nullptr, &ext_count, exts.data());
+    bool has_atomic_f32_ext = false;
+    for (const auto& e : exts) {
+        if (std::strcmp(e.extensionName, VK_EXT_SHADER_ATOMIC_FLOAT_EXTENSION_NAME) == 0) {
+            has_atomic_f32_ext = true;
+            break;
+        }
+    }
+
+    VkPhysicalDeviceShaderAtomicFloatFeaturesEXT avail_af{
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_ATOMIC_FLOAT_FEATURES_EXT};
+    VkPhysicalDeviceVulkan13Features avail13{
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
+    if (has_atomic_f32_ext) avail13.pNext = &avail_af;
+    VkPhysicalDeviceFeatures2 avail2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
+    avail2.pNext = &avail13;
+    vkGetPhysicalDeviceFeatures2(phys_dev, &avail2);
+
+    const bool enable_af = has_atomic_f32_ext && (avail_af.shaderBufferFloat32AtomicAdd == VK_TRUE);
+    std::vector<const char*> enabled_exts;
+    if (enable_af) enabled_exts.push_back(VK_EXT_SHADER_ATOMIC_FLOAT_EXTENSION_NAME);
+
+    VkPhysicalDeviceShaderAtomicFloatFeaturesEXT feat_af{
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_ATOMIC_FLOAT_FEATURES_EXT};
+    feat_af.shaderBufferFloat32AtomicAdd = enable_af ? VK_TRUE : VK_FALSE;
+    VkPhysicalDeviceVulkan13Features feat13{
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
+    feat13.synchronization2 = avail13.synchronization2;
+    if (enable_af) feat13.pNext = &feat_af;
 
     const float qprio = 1.0f;
     VkDeviceQueueCreateInfo qci{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
@@ -267,8 +232,11 @@ TrainedParams trainOnGpuVulkan(const PreparedTrainingData& prep) {
     qci.pQueuePriorities = &qprio;
 
     VkDeviceCreateInfo dci{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
+    dci.pNext = &feat13;
     dci.queueCreateInfoCount = 1;
     dci.pQueueCreateInfos = &qci;
+    dci.enabledExtensionCount = static_cast<uint32_t>(enabled_exts.size());
+    dci.ppEnabledExtensionNames = enabled_exts.data();
 
     VkDevice device = VK_NULL_HANDLE;
     if (vkCreateDevice(phys_dev, &dci, nullptr, &device) != VK_SUCCESS) {
@@ -276,14 +244,27 @@ TrainedParams trainOnGpuVulkan(const PreparedTrainingData& prep) {
         out.error = "vkCreateDevice failed";
         return out;
     }
-    VolkDeviceTable dvk{};
-    volkLoadDeviceTable(&dvk, device);
+
+    cynnl::vk::ExternalVkContext ext_ctx{};
+    ext_ctx.instance = instance;
+    ext_ctx.physicalDevice = phys_dev;
+    ext_ctx.device = device;
+    ext_ctx.computeQueueFamilyIndex = qfam;
+    ext_ctx.getInstanceProcAddr = vkGetInstanceProcAddr;
+
+    auto ctx_res = cynnl::vk::VkContext::create(ext_ctx);
+    if (!ctx_res.ok()) {
+        vkDestroyDevice(device, nullptr);
+        vkDestroyInstance(instance, nullptr);
+        out.error = ctx_res.status().message;
+        return out;
+    }
+    const cynnl::vk::VkContext& ctx = ctx_res.value();
+    const auto& dvk = ctx.table();
+    const bool use_hw_f32_atomic = enable_af && ctx.capabilities().supportsFloat32AtomicAdd;
 
     VkQueue queue = VK_NULL_HANDLE;
     dvk.vkGetDeviceQueue(device, qfam, 0, &queue);
-
-    VkPhysicalDeviceMemoryProperties mem_props{};
-    vkGetPhysicalDeviceMemoryProperties(phys_dev, &mem_props);
 
     // Initialize master weights deterministically (identical to CPU backend)
     initializeMasterParams(prep, out.latent_params, out.mlp_params);
@@ -309,80 +290,49 @@ TrainedParams trainOnGpuVulkan(const PreparedTrainingData& prep) {
         layer_offs[l].out_dim = prep.layers[l].out_dim;
     }
 
-    // Create command pool
     VkCommandPoolCreateInfo cpci{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
     cpci.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
     cpci.queueFamilyIndex = qfam;
     VkCommandPool cmd_pool = VK_NULL_HANDLE;
     dvk.vkCreateCommandPool(device, &cpci, nullptr, &cmd_pool);
 
-    VkCommandBufferAllocateInfo cbai{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
-    cbai.commandPool = cmd_pool;
-    cbai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
-    cbai.commandBufferCount = 1;
-    VkCommandBuffer cmd = VK_NULL_HANDLE;
-    dvk.vkAllocateCommandBuffers(device, &cbai, &cmd);
-
     const auto dev_flags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
     const auto host_flags = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
     const auto ssbo_usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
 
-    VkBuf b_mip_info{}, b_layer_off{}, b_targets{}, b_ch_weights{};
-    VkBuf b_lat_params{}, b_mlp_params{}, b_lat_grads{}, b_mlp_grads{}, b_loss{};
-    VkBuf b_lat_m{}, b_lat_v{}, b_mlp_m{}, b_mlp_v{};
+    auto uploadToDevice = [&](cynnl::vk::GpuBuffer& dst, const void* src_data, VkDeviceSize sz) -> bool {
+        const VkDeviceSize alloc_sz = std::max<VkDeviceSize>(sz, 16);
+        auto dst_r = cynnl::vk::GpuBuffer::create(ctx, alloc_sz, ssbo_usage, dev_flags);
+        if (!dst_r.ok()) return false;
+        dst = std::move(dst_r.value());
 
-    auto uploadToDevice = [&](VkBuf& dst, const void* src_data, VkDeviceSize sz) -> bool {
-        if (!createBuffer(dvk, device, mem_props, sz, ssbo_usage, dev_flags, dst)) return false;
-        VkBuf staging{};
-        if (!createBuffer(dvk, device, mem_props, sz, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, host_flags, staging)) return false;
-        void* mapped = nullptr;
-        dvk.vkMapMemory(device, staging.memory, 0, sz, 0, &mapped);
+        auto stg_r = cynnl::vk::GpuBuffer::create(ctx, alloc_sz, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, host_flags);
+        if (!stg_r.ok()) return false;
         if (src_data) {
-            std::memcpy(mapped, src_data, static_cast<size_t>(sz));
+            if (!stg_r.value().uploadHost(src_data, sz).ok()) return false;
         } else {
-            std::memset(mapped, 0, static_cast<size_t>(sz));
+            std::vector<uint8_t> zeros(static_cast<size_t>(alloc_sz), 0);
+            if (!stg_r.value().uploadHost(zeros.data(), alloc_sz).ok()) return false;
         }
-        dvk.vkUnmapMemory(device, staging.memory);
-
-        VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
-        bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-        dvk.vkBeginCommandBuffer(cmd, &bi);
-        VkBufferCopy copy{0, 0, sz};
-        dvk.vkCmdCopyBuffer(cmd, staging.buffer, dst.buffer, 1, &copy);
-        dvk.vkEndCommandBuffer(cmd);
-
-        VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
-        si.commandBufferCount = 1;
-        si.pCommandBuffers = &cmd;
-        dvk.vkQueueSubmit(queue, 1, &si, VK_NULL_HANDLE);
-        dvk.vkQueueWaitIdle(queue);
-        destroyBuffer(dvk, device, staging);
-        return true;
+        return cynnl::vk::submitOneShot(ctx, queue, cmd_pool, [&](VkCommandBuffer c) {
+            VkBufferCopy copy{0, 0, alloc_sz};
+            dvk.vkCmdCopyBuffer(c, stg_r.value().handle(), dst.handle(), 1, &copy);
+        }).ok();
     };
 
-    auto downloadFromDevice = [&](const VkBuf& src, void* dst_data, VkDeviceSize sz) -> bool {
-        VkBuf staging{};
-        if (!createBuffer(dvk, device, mem_props, sz, VK_BUFFER_USAGE_TRANSFER_DST_BIT, host_flags, staging)) return false;
-        VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
-        bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-        dvk.vkBeginCommandBuffer(cmd, &bi);
-        VkBufferCopy copy{0, 0, sz};
-        dvk.vkCmdCopyBuffer(cmd, src.buffer, staging.buffer, 1, &copy);
-        dvk.vkEndCommandBuffer(cmd);
-
-        VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
-        si.commandBufferCount = 1;
-        si.pCommandBuffers = &cmd;
-        dvk.vkQueueSubmit(queue, 1, &si, VK_NULL_HANDLE);
-        dvk.vkQueueWaitIdle(queue);
-
-        void* mapped = nullptr;
-        dvk.vkMapMemory(device, staging.memory, 0, sz, 0, &mapped);
-        std::memcpy(dst_data, mapped, static_cast<size_t>(sz));
-        dvk.vkUnmapMemory(device, staging.memory);
-        destroyBuffer(dvk, device, staging);
-        return true;
+    auto downloadFromDevice = [&](const cynnl::vk::GpuBuffer& src, void* dst_data, VkDeviceSize sz) -> bool {
+        auto stg_r = cynnl::vk::GpuBuffer::create(ctx, sz, VK_BUFFER_USAGE_TRANSFER_DST_BIT, host_flags);
+        if (!stg_r.ok()) return false;
+        if (!cynnl::vk::submitOneShot(ctx, queue, cmd_pool, [&](VkCommandBuffer c) {
+            VkBufferCopy copy{0, 0, sz};
+            dvk.vkCmdCopyBuffer(c, src.handle(), stg_r.value().handle(), 1, &copy);
+        }).ok()) return false;
+        return stg_r.value().downloadHost(dst_data, sz).ok();
     };
+
+    cynnl::vk::GpuBuffer b_mip_info, b_layer_off, b_targets, b_ch_weights;
+    cynnl::vk::GpuBuffer b_lat_params, b_mlp_params, b_lat_grads, b_mlp_grads, b_loss;
+    cynnl::vk::GpuBuffer b_lat_m, b_lat_v, b_mlp_m, b_mlp_v;
 
     const VkDeviceSize lat_bytes = static_cast<VkDeviceSize>(prep.total_latent_floats) * sizeof(float);
     const VkDeviceSize mlp_bytes = static_cast<VkDeviceSize>(prep.total_mlp_floats) * sizeof(float);
@@ -411,7 +361,8 @@ TrainedParams trainOnGpuVulkan(const PreparedTrainingData& prep) {
         return sm;
     };
 
-    VkShaderModule sm_train = createShader(cyntc::shaders::getTrainStepSpv());
+    VkShaderModule sm_train = createShader(
+        use_hw_f32_atomic ? cyntc::shaders::getTrainStepAtomicf32Spv() : cyntc::shaders::getTrainStepSpv());
     VkShaderModule sm_adam  = createShader(cyntc::shaders::getTrainAdamSpv());
 
     auto createStorageSetLayout = [&](uint32_t count) -> VkDescriptorSetLayout {
@@ -479,11 +430,11 @@ TrainedParams trainOnGpuVulkan(const PreparedTrainingData& prep) {
     dsai.pSetLayouts = layouts;
     dvk.vkAllocateDescriptorSets(device, &dsai, sets);
 
-    auto writeSet = [&](VkDescriptorSet ds, const std::vector<VkBuf*>& bufs) {
+    auto writeSet = [&](VkDescriptorSet ds, const std::vector<const cynnl::vk::GpuBuffer*>& bufs) {
         std::vector<VkDescriptorBufferInfo> infos(bufs.size());
         std::vector<VkWriteDescriptorSet> writes(bufs.size());
         for (size_t i = 0; i < bufs.size(); ++i) {
-            infos[i] = {bufs[i]->buffer, 0, VK_WHOLE_SIZE};
+            infos[i] = {bufs[i]->handle(), 0, VK_WHOLE_SIZE};
             writes[i] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
             writes[i].dstSet = ds;
             writes[i].dstBinding = static_cast<uint32_t>(i);
@@ -512,95 +463,79 @@ TrainedParams trainOnGpuVulkan(const PreparedTrainingData& prep) {
         const float eps = 1e-8f;
         const uint32_t chunk_steps = 64u;
 
-        VkMemoryBarrier compute_barrier{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
-        compute_barrier.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
-        compute_barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
-
         for (uint32_t s0 = 0; s0 < num_steps; s0 += chunk_steps) {
             const uint32_t s1 = std::min(num_steps, s0 + chunk_steps);
-            VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
-            bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-            dvk.vkBeginCommandBuffer(cmd, &bi);
+            cynnl::vk::submitOneShot(ctx, queue, cmd_pool, [&](VkCommandBuffer cmd) {
+                for (uint32_t step = s0; step < s1; ++step) {
+                    if (step + 1u == num_steps) {
+                        dvk.vkCmdFillBuffer(cmd, b_loss.handle(), 0, 16, 0);
+                        ctx.barrierTransferToCompute(cmd);
+                    }
 
-            for (uint32_t step = s0; step < s1; ++step) {
-                if (step + 1u == num_steps) {
-                    dvk.vkCmdFillBuffer(cmd, b_loss.buffer, 0, 16, 0);
-                    dvk.vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                                             0, 1, &compute_barrier, 0, nullptr, 0, nullptr);
+                    GpuTrainPushConstants tpc{};
+                    tpc.batch_size = batch_size;
+                    tpc.step_index = step;
+                    tpc.seed = prep.config.seed;
+                    tpc.qat_enabled = (step >= qat_start) ? 1u : 0u;
+                    tpc.num_mips = prep.num_mips;
+                    tpc.num_channels = prep.num_channels;
+                    tpc.grid0_channels = prep.config.grid0_channels;
+                    tpc.grid1_channels = prep.config.grid1_channels;
+                    tpc.pos_dims = prep.config.pos_encoding_dims;
+                    tpc.num_layers = prep.num_layers;
+                    tpc.activation = static_cast<uint32_t>(prep.config.activation) | (prep.is_cluster_mode ? 0x10000u : 0u);
+                    tpc.base_width = prep.width;
+                    tpc.base_height = prep.height;
+                    tpc.layer_dims_0 = prep.layer_dims[0];
+                    tpc.layer_dims_1 = prep.layer_dims[1];
+                    tpc.layer_dims_2 = prep.layer_dims[2];
+                    tpc.layer_dims_3 = prep.layer_dims[3];
+                    tpc.layer_dims_4 = prep.layer_dims[4];
+                    tpc.latent_quant_scale = 1.0f / 127.0f;
+                    tpc.act_quant_scale = 4.0f / 127.0f;
+
+                    dvk.vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipe_train);
+                    dvk.vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pl_train, 0, 1, &sets[0], 0, nullptr);
+                    dvk.vkCmdPushConstants(cmd, pl_train, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(tpc), &tpc);
+                    dvk.vkCmdDispatch(cmd, train_groups, 1, 1);
+
+                    ctx.barrierComputeToCompute(cmd);
+
+                    const float progress = static_cast<float>(step) / static_cast<float>(std::max(1u, num_steps - 1u));
+                    const float cos_mult = 0.05f + 0.95f * 0.5f * (1.0f + std::cos(std::numbers::pi_v<float> * progress));
+                    const float inv_bc1 = 1.0f / (1.0f - std::pow(beta1, static_cast<float>(step + 1u)));
+                    const float inv_bc2 = 1.0f / (1.0f - std::pow(beta2, static_cast<float>(step + 1u)));
+
+                    dvk.vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipe_adam);
+
+                    GpuAdamPushConstants apc_lat{};
+                    apc_lat.count = prep.total_latent_floats;
+                    apc_lat.lr = prep.config.lr_latent * cos_mult;
+                    apc_lat.beta1 = beta1;
+                    apc_lat.beta2 = beta2;
+                    apc_lat.eps = eps;
+                    apc_lat.inv_bc1 = inv_bc1;
+                    apc_lat.inv_bc2 = inv_bc2;
+                    apc_lat.weight_decay = 0.0f;
+                    apc_lat.clamp_abs = 1.0f;
+                    apc_lat.zero_grad = 1u;
+
+                    dvk.vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pl_adam, 0, 1, &sets[1], 0, nullptr);
+                    dvk.vkCmdPushConstants(cmd, pl_adam, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(apc_lat), &apc_lat);
+                    dvk.vkCmdDispatch(cmd, lat_groups, 1, 1);
+
+                    GpuAdamPushConstants apc_mlp = apc_lat;
+                    apc_mlp.count = prep.total_mlp_floats;
+                    apc_mlp.lr = prep.config.lr_mlp * cos_mult;
+                    apc_mlp.clamp_abs = 0.0f;
+
+                    dvk.vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pl_adam, 0, 1, &sets[2], 0, nullptr);
+                    dvk.vkCmdPushConstants(cmd, pl_adam, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(apc_mlp), &apc_mlp);
+                    dvk.vkCmdDispatch(cmd, mlp_groups, 1, 1);
+
+                    ctx.barrierComputeToCompute(cmd);
                 }
-
-                GpuTrainPushConstants tpc{};
-                tpc.batch_size = batch_size;
-                tpc.step_index = step;
-                tpc.seed = prep.config.seed;
-                tpc.qat_enabled = (step >= qat_start) ? 1u : 0u;
-                tpc.num_mips = prep.num_mips;
-                tpc.num_channels = prep.num_channels;
-                tpc.grid0_channels = prep.config.grid0_channels;
-                tpc.grid1_channels = prep.config.grid1_channels;
-                tpc.pos_dims = prep.config.pos_encoding_dims;
-                tpc.num_layers = prep.num_layers;
-                tpc.activation = static_cast<uint32_t>(prep.config.activation) | (prep.is_cluster_mode ? 0x10000u : 0u);
-                tpc.base_width = prep.width;
-                tpc.base_height = prep.height;
-                tpc.layer_dims_0 = prep.layer_dims[0];
-                tpc.layer_dims_1 = prep.layer_dims[1];
-                tpc.layer_dims_2 = prep.layer_dims[2];
-                tpc.layer_dims_3 = prep.layer_dims[3];
-                tpc.layer_dims_4 = prep.layer_dims[4];
-                tpc.latent_quant_scale = 1.0f / 127.0f;
-                tpc.act_quant_scale = 4.0f / 127.0f;
-
-                dvk.vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipe_train);
-                dvk.vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pl_train, 0, 1, &sets[0], 0, nullptr);
-                dvk.vkCmdPushConstants(cmd, pl_train, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(tpc), &tpc);
-                dvk.vkCmdDispatch(cmd, train_groups, 1, 1);
-
-                dvk.vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                                         0, 1, &compute_barrier, 0, nullptr, 0, nullptr);
-
-                const float progress = static_cast<float>(step) / static_cast<float>(std::max(1u, num_steps - 1u));
-                const float cos_mult = 0.05f + 0.95f * 0.5f * (1.0f + std::cos(std::numbers::pi_v<float> * progress));
-                const float inv_bc1 = 1.0f / (1.0f - std::pow(beta1, static_cast<float>(step + 1u)));
-                const float inv_bc2 = 1.0f / (1.0f - std::pow(beta2, static_cast<float>(step + 1u)));
-
-                dvk.vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipe_adam);
-
-                GpuAdamPushConstants apc_lat{};
-                apc_lat.count = prep.total_latent_floats;
-                apc_lat.lr = prep.config.lr_latent * cos_mult;
-                apc_lat.beta1 = beta1;
-                apc_lat.beta2 = beta2;
-                apc_lat.eps = eps;
-                apc_lat.inv_bc1 = inv_bc1;
-                apc_lat.inv_bc2 = inv_bc2;
-                apc_lat.weight_decay = 0.0f;
-                apc_lat.clamp_abs = 1.0f;
-                apc_lat.zero_grad = 1u;
-
-                dvk.vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pl_adam, 0, 1, &sets[1], 0, nullptr);
-                dvk.vkCmdPushConstants(cmd, pl_adam, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(apc_lat), &apc_lat);
-                dvk.vkCmdDispatch(cmd, lat_groups, 1, 1);
-
-                GpuAdamPushConstants apc_mlp = apc_lat;
-                apc_mlp.count = prep.total_mlp_floats;
-                apc_mlp.lr = prep.config.lr_mlp * cos_mult;
-                apc_mlp.clamp_abs = 0.0f;
-
-                dvk.vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pl_adam, 0, 1, &sets[2], 0, nullptr);
-                dvk.vkCmdPushConstants(cmd, pl_adam, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(apc_mlp), &apc_mlp);
-                dvk.vkCmdDispatch(cmd, mlp_groups, 1, 1);
-
-                dvk.vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                                         0, 1, &compute_barrier, 0, nullptr, 0, nullptr);
-            }
-
-            dvk.vkEndCommandBuffer(cmd);
-            VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
-            si.commandBufferCount = 1;
-            si.pCommandBuffers = &cmd;
-            dvk.vkQueueSubmit(queue, 1, &si, VK_NULL_HANDLE);
-            dvk.vkQueueWaitIdle(queue);
+            });
         }
 
         downloadFromDevice(b_lat_params, out.latent_params.data(), lat_bytes);
@@ -628,19 +563,20 @@ TrainedParams trainOnGpuVulkan(const PreparedTrainingData& prep) {
     dvk.vkDestroyShaderModule(device, sm_train, nullptr);
     dvk.vkDestroyShaderModule(device, sm_adam, nullptr);
 
-    destroyBuffer(dvk, device, b_mip_info);
-    destroyBuffer(dvk, device, b_layer_off);
-    destroyBuffer(dvk, device, b_targets);
-    destroyBuffer(dvk, device, b_ch_weights);
-    destroyBuffer(dvk, device, b_lat_params);
-    destroyBuffer(dvk, device, b_mlp_params);
-    destroyBuffer(dvk, device, b_lat_grads);
-    destroyBuffer(dvk, device, b_mlp_grads);
-    destroyBuffer(dvk, device, b_loss);
-    destroyBuffer(dvk, device, b_lat_m);
-    destroyBuffer(dvk, device, b_lat_v);
-    destroyBuffer(dvk, device, b_mlp_m);
-    destroyBuffer(dvk, device, b_mlp_v);
+    // Destroy RAII CyNNL GpuBuffers before destroying VkDevice
+    b_mip_info.destroy();
+    b_layer_off.destroy();
+    b_targets.destroy();
+    b_ch_weights.destroy();
+    b_lat_params.destroy();
+    b_mlp_params.destroy();
+    b_lat_grads.destroy();
+    b_mlp_grads.destroy();
+    b_loss.destroy();
+    b_lat_m.destroy();
+    b_lat_v.destroy();
+    b_mlp_m.destroy();
+    b_mlp_v.destroy();
 
     dvk.vkDestroyCommandPool(device, cmd_pool, nullptr);
     dvk.vkDestroyDevice(device, nullptr);

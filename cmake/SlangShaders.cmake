@@ -81,6 +81,7 @@ function(cyntc_add_slang_shader)
         -I "${CMAKE_CURRENT_SOURCE_DIR}/shaders"
         -I "${CMAKE_CURRENT_SOURCE_DIR}/shaders/common"
         -I "${CMAKE_CURRENT_SOURCE_DIR}/shaders/encoders"
+        -I "${CYNNL_PUBLIC_SHADERS_DIR}"
         -o "${_spv_file}"
     )
 
