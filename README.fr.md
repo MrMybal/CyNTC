@@ -90,7 +90,7 @@ cmake --build build --parallel
 ctest --test-dir build --output-on-failure
 ```
 
-CMake récupère les en-têtes Vulkan et volk. Il détecte `slangc` ou télécharge par défaut la distribution officielle Slang **2026.23**. Modifiez le chemin avec `CYNTC_SLANGC_PATH`, la version avec `CYNTC_SLANG_VERSION`, ou désactivez le téléchargement avec `CYNTC_FETCH_SLANG=OFF`. L’exécution demande un chargeur Vulkan 1.3 et un pilote/périphérique compatible.
+`cmake/ImportCyNNL.cmake` demande **CyNNL 0.3.0 ou ultérieur**. Par défaut, il ajoute le checkout `CYNNL_DIR` avec `add_subdirectory` ; `-DCYNTC_FIND_CYNNL_PACKAGE=ON` utilise à la place un paquet installé via `find_package(CyNNL 0.3.0 CONFIG)`. CyNNL fournit `cynnl::core`, `cynnl::vk`, `cynnl::volk`, les en-têtes Vulkan, les modules Slang publics et `cynnl_add_slang_shader`, qui compile tous les shaders de CyNTC. `slangc` vient de CyNNL : `CYNTC_SLANGC_PATH` et `CYNTC_FETCH_SLANG` sont transmis à `CYNNL_SLANGC_PATH` et `CYNNL_FETCH_SLANG`. L’exécution demande un chargeur Vulkan 1.3 et un pilote/périphérique compatible.
 
 `CYNTC_BUILD_CLI`, `CYNTC_BUILD_TESTS` et `CYNTC_BUILD_BENCH` contrôlent les cibles facultatives. Séparez les dossiers CPU et Vulkan. La CI existante définit des jobs CPU Windows/Linux et des tests Vulkan Linux Mesa Lavapipe ; les extensions disponibles dépendent du périphérique.
 

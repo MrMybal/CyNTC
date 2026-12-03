@@ -1,11 +1,15 @@
 #include <cyntc/core/decoder_cpu.hpp>
 
 #include <cynnl/core/mlp.hpp>
+#include <cynnl/core/numerics.hpp>
+#include <cynnl/core/qat.hpp>
+#include <cynnl/core/thread_pool.hpp>
 #include <cynnl/core/types.hpp>
 
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <span>
 #include <vector>
 
 namespace cyntc {
@@ -26,8 +30,7 @@ inline float triSigned(float x) noexcept {
 }
 
 inline int8_t quantizeInt8Sym(float x, float inv_scale) noexcept {
-    const float scaled = std::clamp(std::round(x * inv_scale), -127.0f, 127.0f);
-    return static_cast<int8_t>(scaled);
+    return cynnl::quantizeToInt8(x * inv_scale); // CyNNL INT8 rule: half away from zero, NaN -> 0
 }
 
 inline float readLatentElem(const uint8_t* base, uint32_t idx, LatentFormat fmt) noexcept {
@@ -297,7 +300,7 @@ void decodePixelCpu(
             for (uint32_t k = 0; k < in_dim; ++k) {
                 max_act = std::max(max_act, std::fabs(src[k]));
             }
-            const float act_scale = (max_act > 1e-8f) ? (max_act / 127.0f) : 1.0f;
+            const float act_scale = cynnl::int8SymmetricScale(max_act);
             const float inv_act_scale = 1.0f / act_scale;
 
             int8_t x_q[kMaxHiddenDim]{};
@@ -375,8 +378,7 @@ std::vector<float> decodeMipCpu(
     const uint32_t w = std::max(1u, asset.header.width >> mip);
     const uint32_t h = std::max(1u, asset.header.height >> mip);
     const uint32_t nc = asset.header.num_channels;
-    const uint32_t num_px = w * h;
-    std::vector<float> out(static_cast<size_t>(num_px) * nc, 0.0f);
+    std::vector<float> out(static_cast<size_t>(w) * h * nc, 0.0f);
 
     const CntcMlpHeader* mlp_hdr = asset.findMlp(asset.grid_header.mlp_id);
     if (!mlp_hdr) {
@@ -386,56 +388,73 @@ std::vector<float> decodeMipCpu(
     const float inv_w = 1.0f / static_cast<float>(w);
     const float inv_h = 1.0f / static_cast<float>(h);
 
-    // Fast batched multithreaded path backed directly by cynnl::CpuMlp (Tiny32 / Standard64 / Deep64)
+    // Batched path backed by cynnl::CpuMlp (every CyNTC profile, hidden width 32/48/64), streamed in
+    // fixed-size chunks so memory stays bounded (~kDecodeChunk * (in_dim + out_dim) floats per worker)
+    // whatever the texture size. CpuMlp::forwardNetwork is reentrant and allocation-free.
     cynnl::CpuMlp cmlp;
     std::vector<float> params;
     cynnl::QuantizedMlpWeights qweights;
     if (tryBuildCynnlMlp(asset, *mlp_hdr, cmlp, params, qweights)) {
         const uint32_t in_dim = cmlp.inputDim();
         const uint32_t out_dim = cmlp.outputDim();
-        std::vector<float> batch_in(static_cast<size_t>(num_px) * in_dim, 0.0f);
-        std::vector<float> batch_out(static_cast<size_t>(num_px) * out_dim, 0.0f);
-
-        cynnl::parallelFor(h, [&](uint32_t y_begin, uint32_t y_end, uint32_t) {
-            for (uint32_t y = y_begin; y < y_end; ++y) {
-                const float v = (static_cast<float>(y) + 0.5f) * inv_h;
-                for (uint32_t x = 0; x < w; ++x) {
-                    const float u = (static_cast<float>(x) + 0.5f) * inv_w;
-                    sampleLatentGrids(
-                        asset, mip, u, v,
-                        batch_in.data() + (static_cast<size_t>(y) * w + x) * in_dim);
-                }
-            }
-        }, 16u);
 
         cynnl::CpuPrecisionMode cmode = cynnl::CpuPrecisionMode::Fp32;
         const cynnl::QuantizedMlpWeights* qptr = nullptr;
         if (precision == CpuDecodePrecision::Float16) {
             cmode = cynnl::CpuPrecisionMode::Fp16Emulated;
+            cmlp.roundParamsToFp16(params, params); // forwardNetwork expects pre-rounded FP16 params
         } else if (precision == CpuDecodePrecision::Int8Dp4a &&
                    static_cast<WeightFormat>(mlp_hdr->weight_format) == WeightFormat::Int8PerRow) {
             cmode = cynnl::CpuPrecisionMode::Int8Dp4aEmulated;
             qptr = &qweights;
         }
 
-        cmlp.forward(batch_in, params, batch_out, num_px, 0u, cmode, qptr);
+        constexpr uint32_t kDecodeChunk = 4096u;
+        const uint64_t total_px = static_cast<uint64_t>(w) * h;
+        const uint32_t num_chunks = static_cast<uint32_t>((total_px + kDecodeChunk - 1u) / kDecodeChunk);
+        const uint32_t workers = cynnl::parallelWorkerCount(num_chunks, 1u);
+        std::vector<std::vector<float>> ws_in(std::max(1u, workers));
+        std::vector<std::vector<float>> ws_out(std::max(1u, workers));
 
-        cynnl::parallelFor(num_px, [&](uint32_t p_begin, uint32_t p_end, uint32_t) {
-            for (uint32_t p = p_begin; p < p_end; ++p) {
-                float* dst = out.data() + static_cast<size_t>(p) * nc;
-                const float* src = batch_out.data() + static_cast<size_t>(p) * out_dim;
-                for (uint32_t c = 0; c < nc; ++c) {
-                    dst[c] = src[c];
+        cynnl::parallelForWorkers(num_chunks, workers, [&](uint32_t c_begin, uint32_t c_end, uint32_t wi) {
+            auto& in_buf = ws_in[wi];
+            auto& out_buf = ws_out[wi];
+            in_buf.resize(static_cast<size_t>(kDecodeChunk) * in_dim);
+            out_buf.resize(static_cast<size_t>(kDecodeChunk) * out_dim);
+            for (uint32_t ci = c_begin; ci < c_end; ++ci) {
+                const uint64_t first = static_cast<uint64_t>(ci) * kDecodeChunk;
+                const uint32_t count = static_cast<uint32_t>(std::min<uint64_t>(kDecodeChunk, total_px - first));
+                for (uint32_t i = 0; i < count; ++i) {
+                    const uint64_t p = first + i;
+                    const uint32_t x = static_cast<uint32_t>(p % w);
+                    const uint32_t y = static_cast<uint32_t>(p / w);
+                    sampleLatentGrids(
+                        asset, mip,
+                        (static_cast<float>(x) + 0.5f) * inv_w,
+                        (static_cast<float>(y) + 0.5f) * inv_h,
+                        in_buf.data() + static_cast<size_t>(i) * in_dim);
                 }
-                if (apply_denorm) {
-                    applyChannelDenorm(asset, dst);
+                cmlp.forwardNetwork(
+                    std::span<const float>(in_buf.data(), static_cast<size_t>(count) * in_dim),
+                    params,
+                    std::span<float>(out_buf.data(), static_cast<size_t>(count) * out_dim),
+                    count, cmode, qptr, 0u);
+                for (uint32_t i = 0; i < count; ++i) {
+                    float* dst = out.data() + static_cast<size_t>(first + i) * nc;
+                    const float* src = out_buf.data() + static_cast<size_t>(i) * out_dim;
+                    for (uint32_t c = 0; c < nc; ++c) {
+                        dst[c] = src[c];
+                    }
+                    if (apply_denorm) {
+                        applyChannelDenorm(asset, dst);
+                    }
                 }
             }
-        }, 512u);
+        });
         return out;
     }
 
-    // Fallback for custom non-power-of-two widths (e.g. Standard48)
+    // Fallback when the MLP cannot be expressed as a cynnl::CpuMlp (non-uniform hidden widths)
     cynnl::parallelFor(h, [&](uint32_t y_begin, uint32_t y_end, uint32_t) {
         for (uint32_t y = y_begin; y < y_end; ++y) {
             const float v = (static_cast<float>(y) + 0.5f) * inv_h;

@@ -2,6 +2,7 @@
 
 #include <cynnl/core/config.hpp>
 #include <cynnl/core/types.hpp>
+#include <cynnl/vk/shader_types.hpp>
 
 #include <algorithm>
 #include <cstring>
@@ -28,39 +29,12 @@ struct GpuAssetInfoUbo {
 };
 static_assert(sizeof(GpuAssetInfoUbo) == 48);
 
-// Mirrors cynnl_mlp_inline.slang CynnlLayerDesc (48 bytes)
-struct GpuCynnlLayerDesc {
-    uint32_t inDim;
-    uint32_t outDim;
-    uint32_t weightOffset;
-    uint32_t biasOffset;
-    uint32_t activation;
-    uint32_t useBias;
-    uint32_t quantWeightByteOff;
-    uint32_t quantScaleOffset;
-    uint32_t quantRowStride;
-    uint32_t pad0;
-    uint32_t pad1;
-    uint32_t pad2;
-};
-static_assert(sizeof(GpuCynnlLayerDesc) == 48);
-
-// Mirrors cynnl_coopvec.slang CynnlCoopLayerMeta & cyntc_types.slang CntcCoopLayerMeta (48 bytes)
-struct GpuCynnlCoopLayerMeta {
-    uint32_t inDim;
-    uint32_t outDim;
-    uint32_t paddedIn;
-    uint32_t paddedOut;
-    uint32_t srcWeightOffset;
-    uint32_t srcBiasOffset;
-    uint32_t dstWeightHalfOff;
-    uint32_t dstBiasHalfOff;
-    uint32_t optWeightByteOff;
-    uint32_t useBias;
-    uint32_t activation;
-    uint32_t pad0;
-};
-static_assert(sizeof(GpuCynnlCoopLayerMeta) == 48);
+// CyNNL's own C++ mirrors of its public Slang buffer structs (size/offset-checked by CyNNL):
+//   cynnl_mlp_inline.slang CynnlLayerDesc      -> cynnl::vk::LayerDesc
+//   cynnl_coopvec.slang   CynnlCoopLayerMeta  -> cynnl::vk::CoopLayerMeta (== cyntc_types.slang CntcCoopLayerMeta)
+using GpuCynnlLayerDesc = cynnl::vk::LayerDesc;
+using GpuCynnlCoopLayerMeta = cynnl::vk::CoopLayerMeta;
+static_assert(sizeof(GpuCynnlCoopLayerMeta) == 48, "cyntc_types.slang CntcCoopLayerMeta mirrors this layout");
 
 struct GpuChannelNorm {
     float    scale;
@@ -120,6 +94,30 @@ uint32_t blockByteSize(ArmFormat fmt) noexcept {
     return (fmt == ArmFormat::ASTC_4x4 || fmt == ArmFormat::ASTC_6x6) ? 16u : 0u;
 }
 
+cynnl::Result<cynnl::vk::DeviceRequirements> queryRuntimeDeviceRequirements(
+    VkInstance instance,
+    VkPhysicalDevice physical_device,
+    const cynnl::vk::DeviceRequirementsRequest& request,
+    PFN_vkGetInstanceProcAddr get_instance_proc_addr) {
+    auto res = cynnl::vk::queryDeviceRequirements(instance, physical_device, request, get_instance_proc_addr);
+    if (!res.ok()) {
+        return res;
+    }
+    cynnl::vk::DeviceRequirements req = res.value();
+    PFN_vkGetPhysicalDeviceFeatures pfn_feat = vkGetPhysicalDeviceFeatures;
+    if (get_instance_proc_addr) {
+        pfn_feat = reinterpret_cast<PFN_vkGetPhysicalDeviceFeatures>(
+            get_instance_proc_addr(instance, "vkGetPhysicalDeviceFeatures"));
+    }
+    if (pfn_feat) {
+        VkPhysicalDeviceFeatures supported{};
+        pfn_feat(physical_device, &supported);
+        req.features2.features.textureCompressionBC |= supported.textureCompressionBC;
+        req.features2.features.textureCompressionASTC_LDR |= supported.textureCompressionASTC_LDR;
+    }
+    return req;
+}
+
 VulkanRuntime::~VulkanRuntime() {
     shutdown();
 }
@@ -137,6 +135,10 @@ bool VulkanRuntime::init(const RuntimeCreateInfo& info, std::string* out_error) 
     ext.device = info.device;
     ext.computeQueueFamilyIndex = info.compute_queue_family;
     ext.getInstanceProcAddr = info.get_instance_proc_addr;
+    ext.enabledFeatureChain = info.enabled_feature_chain;
+    ext.enabledExtensionNames = info.enabled_extension_names;
+    ext.enabledExtensionCount = info.enabled_extension_count;
+    ext.pipelineCache = info.pipeline_cache;
 
     auto ctx_res = cynnl::vk::VkContext::create(ext);
     if (!ctx_res.ok()) {

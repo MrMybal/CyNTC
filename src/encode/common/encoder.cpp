@@ -3,6 +3,9 @@
 #include <cyntc/core/decoder_cpu.hpp>
 #include "trainer_internal.hpp"
 
+#include <cynnl/core/numerics.hpp>
+#include <cynnl/core/qat.hpp>
+
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
@@ -103,7 +106,7 @@ void packTrainedAsset(
                 const uint16_t h = floatToHalf(val);
                 std::memcpy(dst + i * 2u, &h, sizeof(uint16_t));
             } else {
-                const int8_t q = static_cast<int8_t>(std::lrintf(val * 127.0f));
+                const int8_t q = cynnl::quantizeToInt8(val * 127.0f);
                 dst[i] = static_cast<uint8_t>(q);
             }
         }
@@ -138,54 +141,9 @@ void packTrainedAsset(
     out_asset.mlp_headers = {mlp_hdr};
     out_asset.mlp_payload.assign(layout.total_size, 0);
 
-    // Calibrate layer_act_scales cleanly from actual activations over a deterministic 512-pixel grid
-    // (guarantees identical optimal DP4a dynamic range for both CPU and GPU backends)
-    std::array<float, kMaxLayers> calib_max{};
-    calib_max.fill(0.25f);
-    calib_max[0] = 1.0f;
-    {
-        const uint32_t sample_dim = 16u;
-        float buf_a[kMaxHiddenDim]{};
-        float buf_b[kMaxHiddenDim]{};
-        for (uint32_t sy = 0; sy < sample_dim; ++sy) {
-            const float v = (static_cast<float>(sy) + 0.5f) / static_cast<float>(sample_dim);
-            for (uint32_t sx = 0; sx < sample_dim; ++sx) {
-                const float u = (static_cast<float>(sx) + 0.5f) / static_cast<float>(sample_dim);
-                sampleLatentGrids(out_asset, 0, u, v, buf_a);
-                float* src = buf_a;
-                float* dst = buf_b;
-                for (uint32_t l = 0; l < prep.num_layers; ++l) {
-                    const auto& ld = prep.layers[l];
-                    const bool is_last = (l + 1u == prep.num_layers);
-                    for (uint32_t k = 0; k < ld.in_dim; ++k) {
-                        calib_max[l] = std::max(calib_max[l], std::fabs(src[k]));
-                    }
-                    if (!is_last) {
-                        for (uint32_t o = 0; o < ld.out_dim; ++o) {
-                            float acc = trained.mlp_params[ld.b_offset + o];
-                            for (uint32_t k = 0; k < ld.in_dim; ++k) {
-                                acc += trained.mlp_params[ld.w_offset + o * ld.in_dim + k] * src[k];
-                            }
-                            if (prep.config.activation == ActivationType::LeakyReLU) {
-                                dst[o] = (acc >= 0.0f) ? acc : (0.1f * acc);
-                            } else {
-                                const float t = std::clamp(acc + 3.0f, 0.0f, 6.0f);
-                                dst[o] = acc * (t * (1.0f / 6.0f));
-                            }
-                        }
-                        std::swap(src, dst);
-                    }
-                }
-            }
-        }
-    }
-
+    // CntcLayerMeta::input_act_scale is informative only: every decoder (CPU Int8Dp4aEmulated,
+    // cynnlMlpEvalDp4a) uses CyNNL's dynamic per-sample activation scale (<cynnl/core/qat.hpp>).
     std::array<CntcLayerMeta, kMaxLayers> metas = layout.layers;
-    metas[0].input_act_scale = 1.0f / 127.0f;
-    for (uint32_t l = 1; l < prep.num_layers; ++l) {
-        const float max_v = std::min(calib_max[l] * 1.02f, 4.0f);
-        metas[l].input_act_scale = std::max(max_v, 0.25f) / 127.0f;
-    }
     std::memcpy(out_asset.mlp_payload.data(), metas.data(), sizeof(metas));
 
     for (uint32_t l = 0; l < prep.num_layers; ++l) {
@@ -209,13 +167,13 @@ void packTrainedAsset(
                 for (uint32_t k = 0; k < ld.in_dim; ++k) {
                     max_abs = std::max(max_abs, std::fabs(trained.mlp_params[ld.w_offset + o * ld.in_dim + k]));
                 }
-                const float scale = std::max(max_abs / 127.0f, 1e-6f);
+                // CyNNL reference per-row INT8 scheme (identical to the QAT forward pass)
+                const float scale = cynnl::int8SymmetricScale(max_abs);
                 const float inv_scale = 1.0f / scale;
                 s_dst[o] = scale;
                 for (uint32_t k = 0; k < ld.in_dim; ++k) {
                     const float w = trained.mlp_params[ld.w_offset + o * ld.in_dim + k];
-                    const int8_t q = static_cast<int8_t>(std::lrintf(std::clamp(w * inv_scale, -127.0f, 127.0f)));
-                    w_dst[o * ld.in_dim + k] = static_cast<uint8_t>(q);
+                    w_dst[o * ld.in_dim + k] = static_cast<uint8_t>(cynnl::quantizeToInt8(w * inv_scale));
                 }
             }
         }

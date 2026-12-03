@@ -109,15 +109,15 @@ public void cyntcActivationBwd(inout DifferentialPair<float> x, uint act_type, f
     x = diffPair(x.p, grad);
 }
 
-// Quantization-Aware Training (QAT) Straight-Through Estimator (STE)
+// Latent Int8Snorm fake quantization (fixed scale 1/127 over [-1, 1]) with a clipped STE.
+// Rounds with CyNNL's INT8 rule (cynnlQuantizeInt8: half away from zero, NaN -> 0), exactly like the
+// CPU trainer and the exporter (q = quantizeToInt8(x * 127), value = q * (1/127)).
 [BackwardDerivative(cyntcFakeQuantSteBwd)]
-public float cyntcFakeQuantSte(float x, no_diff float scale) {
-    float inv_s = 1.0 / max(scale, 1e-8);
-    float q = round(clamp(x * inv_s, -127.0, 127.0));
-    return q * scale;
+public float cyntcFakeQuantSte(float x, no_diff float scale, no_diff float invScale) {
+    return float(cynnlQuantizeInt8(x, invScale)) * scale;
 }
 
-public void cyntcFakeQuantSteBwd(inout DifferentialPair<float> x, float scale, float dOut) {
+public void cyntcFakeQuantSteBwd(inout DifferentialPair<float> x, float scale, float invScale, float dOut) {
     float limit = 127.0 * scale;
     float grad = (abs(x.p) <= limit) ? dOut : 0.0;
     x = diffPair(x.p, grad);

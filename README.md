@@ -105,7 +105,7 @@ cmake --build build --parallel
 ctest --test-dir build --output-on-failure
 ```
 
-`cmake/ImportCyNNL.cmake` builds or reuses `CyNNL` (`-DCYNNL_BUILD_DIR=...` optional) to provide `cynnl::core`, `cynnl::vk`, Vulkan headers, `volk`, and the public Slang modules (`shaders/public/cynnl*.slang`). It detects `slangc` (reusing CyNNL's copy if present) or downloads the official Slang release **2026.23** by default. Set `CYNTC_VK_DEVICE=AMD` or `NVIDIA` to target a specific GPU in multi-GPU systems. A Vulkan 1.3 loader and compatible driver/device are needed at execution time.
+`cmake/ImportCyNNL.cmake` requires **CyNNL 0.3.0 or later**. By default it adds the checkout at `CYNNL_DIR` with `add_subdirectory`; set `-DCYNTC_FIND_CYNNL_PACKAGE=ON` to use an installed package through `find_package(CyNNL 0.3.0 CONFIG)` instead. CyNNL provides `cynnl::core`, `cynnl::vk`, `cynnl::volk`, Vulkan headers, the public Slang modules and `cynnl_add_slang_shader`, which compiles every CyNTC shader. `slangc` comes from CyNNL: `CYNTC_SLANGC_PATH` and `CYNTC_FETCH_SLANG` are forwarded to `CYNNL_SLANGC_PATH` and `CYNNL_FETCH_SLANG`. Set `CYNTC_VK_DEVICE=AMD` or `NVIDIA` to target a specific GPU in multi-GPU systems. A Vulkan 1.3 loader and compatible driver/device are needed at execution time.
 
 `CYNTC_BUILD_CLI`, `CYNTC_BUILD_TESTS` and `CYNTC_BUILD_BENCH` control optional targets. Use separate CPU and Vulkan build directories. The existing CI defines Windows/Linux CPU jobs and Linux Mesa Lavapipe Vulkan tests; actual extension availability depends on the device.
 

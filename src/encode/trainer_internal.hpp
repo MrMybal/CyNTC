@@ -58,7 +58,6 @@ struct TrainedParams {
     double final_loss = 0.0;
     std::vector<float> latent_params;
     std::vector<float> mlp_params;
-    std::array<float, kMaxLayers> layer_act_scales{};
 };
 
 // Initialize latent and MLP master weights deterministically (same init for CPU & GPU!)

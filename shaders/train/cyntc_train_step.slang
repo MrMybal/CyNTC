@@ -1,4 +1,7 @@
 // CyNTC - GPU Training Forward + Backward pass (Slang [Differentiable] + bwd_diff + QAT STE)
+// QAT follows CyNNL's reference scheme (<cynnl/core/qat.hpp>, cynnlFakeQuant): per-row INT8 weights and
+// per-sample INT8 layer inputs (dynamic maxAbs/127 scales), straight-through gradients; dW uses the
+// fake-quantized inputs and dIn the fake-quantized weights, exactly like cynnl::CpuMlp and DP4a inference.
 // Uses 32-thread warp-sized workgroups with 16 KB groupshared reduction for 32x fewer global atomics.
 // License: MIT (Clean-Room)
 
@@ -28,7 +31,7 @@ struct TrainPushConstants {
     uint  layer_dims_3;
     uint  layer_dims_4;
     float latent_quant_scale; // 1.0 / 127.0
-    float act_quant_scale;    // e.g. 4.0 / 127.0
+    float latent_quant_inv;   // 127.0
 };
 
 struct TrainMipInfo {
@@ -104,25 +107,24 @@ float channelMseLoss(float pred, no_diff float target, no_diff float weight, no_
 float sampleLatentSte(
     float v00, float v10, float v01, float v11,
     no_diff float w00, no_diff float w10, no_diff float w01, no_diff float w11,
-    no_diff uint qat_enabled, no_diff float q_scale)
+    no_diff uint qat_enabled, no_diff float q_scale, no_diff float q_inv)
 {
     if (qat_enabled != 0u) {
-        v00 = cyntcFakeQuantSte(v00, q_scale);
-        v10 = cyntcFakeQuantSte(v10, q_scale);
-        v01 = cyntcFakeQuantSte(v01, q_scale);
-        v11 = cyntcFakeQuantSte(v11, q_scale);
+        v00 = cyntcFakeQuantSte(v00, q_scale, q_inv);
+        v10 = cyntcFakeQuantSte(v10, q_scale, q_inv);
+        v01 = cyntcFakeQuantSte(v01, q_scale, q_inv);
+        v11 = cyntcFakeQuantSte(v11, q_scale, q_inv);
     }
     return cyntcBilerp4(v00, v10, v01, v11, w00, w10, w01, w11);
 }
 
-// Differentiable post-linear activation + optional QAT activation quantization
-[Differentiable]
-float postLinearAct(float preAct, no_diff uint act_type, no_diff uint qat_enabled, no_diff float act_scale) {
-    float a = cyntcActivation(preAct, act_type);
-    if (qat_enabled != 0u) {
-        a = cyntcFakeQuantSte(a, act_scale);
+// CyNNL reference per-vector INT8 scale (weights row / per-sample layer input)
+float qatRowScale(uint w_offset, uint row, uint in_dim) {
+    float m = 0.0;
+    for (uint k = 0; k < in_dim; ++k) {
+        m = cynnlMaxAbsAccumulate(m, gMlpParams[w_offset + row * in_dim + k]);
     }
-    return a;
+    return cynnlInt8SymmetricScale(m);
 }
 
 // 16 KB groupshared tiles (guaranteed minimum on all Vulkan 1.3 devices, exact 32-thread warp!)
@@ -174,7 +176,7 @@ void scatterGridGrads(
         bwd_diff(sampleLatentSte)(
             dp00, dp10, dp01, dp11,
             w00, w10, w01, w11,
-            pc.qat_enabled, pc.latent_quant_scale,
+            pc.qat_enabled, pc.latent_quant_scale, pc.latent_quant_inv,
             g);
 
         atomicAddGradLatent(base00 + c, dp00.d);
@@ -223,7 +225,7 @@ void sampleGridFwd(
             gLatentParams[base01 + c],
             gLatentParams[base11 + c],
             w00, w10, w01, w11,
-            pc.qat_enabled, pc.latent_quant_scale);
+            pc.qat_enabled, pc.latent_quant_scale, pc.latent_quant_inv);
     }
 }
 
@@ -283,32 +285,42 @@ public void mainTrainStep(
         cyntcComputePositionalEncoding(fx, fy, lod_norm, pc.pos_dims, pc.grid0_channels + pc.grid1_channels, acts[0]);
     }
 
-    // Forward pass through MLP (with per-row STE weight quantization in QAT mode)
+    // Forward pass through MLP. QAT: the layer input is fake-quantized per sample in place (STE: the
+    // gradient w.r.t. the raw input equals the gradient w.r.t. the quantized one, and dW must see the
+    // quantized input), then every weight row is fake-quantized with its own scale.
+    bool qat = (pc.qat_enabled != 0u);
     for (uint l = 0; l < pc.num_layers; ++l) {
         TrainLayerOffsets lo = gLayerOffsets[l];
         bool isLast = (l + 1u == pc.num_layers);
 
-        for (uint o = 0; o < lo.out_dim; ++o) {
-            float maxAbs = 0.0;
-            if (pc.qat_enabled != 0u) {
-                for (uint k = 0; k < lo.in_dim; ++k) {
-                    maxAbs = max(maxAbs, abs(gMlpParams[lo.w_offset + o * lo.in_dim + k]));
-                }
+        if (qat && active) {
+            float m = 0.0;
+            for (uint k = 0; k < lo.in_dim; ++k) {
+                m = cynnlMaxAbsAccumulate(m, acts[l][k]);
             }
-            float wScale = max(maxAbs / 127.0, 1e-6);
+            float aScale = cynnlInt8SymmetricScale(m);
+            float aInv = 1.0 / aScale;
+            for (uint k = 0; k < lo.in_dim; ++k) {
+                acts[l][k] = cynnlFakeQuant(acts[l][k], aScale, aInv);
+            }
+        }
+
+        for (uint o = 0; o < lo.out_dim; ++o) {
+            float wScale = qat ? qatRowScale(lo.w_offset, o, lo.in_dim) : 1.0;
+            float wInv = 1.0 / wScale;
 
             float acc = gMlpParams[lo.b_offset + o];
             if (active) {
                 for (uint k = 0; k < lo.in_dim; ++k) {
                     float w = gMlpParams[lo.w_offset + o * lo.in_dim + k];
-                    if (pc.qat_enabled != 0u) {
-                        w = cyntcFakeQuantSte(w, wScale);
+                    if (qat) {
+                        w = cynnlFakeQuant(w, wScale, wInv);
                     }
                     acc += w * acts[l][k];
                 }
             }
             preActs[l][o] = acc;
-            acts[l + 1][o] = isLast ? acc : postLinearAct(acc, actType, pc.qat_enabled, pc.act_quant_scale);
+            acts[l + 1][o] = isLast ? acc : cyntcActivation(acc, actType);
         }
     }
 
@@ -359,7 +371,7 @@ public void mainTrainStep(
                 dPre[o] = dCur[o];
             } else {
                 DifferentialPair<float> dpPre = diffPair(preActs[l][o]);
-                bwd_diff(postLinearAct)(dpPre, actType, pc.qat_enabled, pc.act_quant_scale, dCur[o]);
+                bwd_diff(cyntcActivation)(dpPre, actType, dCur[o]);
                 dPre[o] = dpPre.d;
             }
             sGrad[lane][o] = dPre[o];
@@ -387,17 +399,23 @@ public void mainTrainStep(
         }
         GroupMemoryBarrierWithGroupSync();
 
-        // Propagate gradient to previous layer input
+        // Propagate gradient to previous layer input (dIn = W_fq^T * dPre under QAT)
         float dNext[CYNTC_MAX_HIDDEN_DIM];
         for (uint k = 0; k < lo.in_dim; ++k) {
-            float sum = 0.0;
-            if (active) {
-                for (uint o = 0; o < lo.out_dim; ++o) {
+            dNext[k] = 0.0;
+        }
+        if (active) {
+            for (uint o = 0; o < lo.out_dim; ++o) {
+                float wScale = qat ? qatRowScale(lo.w_offset, o, lo.in_dim) : 1.0;
+                float wInv = 1.0 / wScale;
+                for (uint k = 0; k < lo.in_dim; ++k) {
                     float w = gMlpParams[lo.w_offset + o * lo.in_dim + k];
-                    sum += w * dPre[o];
+                    if (qat) {
+                        w = cynnlFakeQuant(w, wScale, wInv);
+                    }
+                    dNext[k] += w * dPre[o];
                 }
             }
-            dNext[k] = sum;
         }
         for (uint k = 0; k < lo.in_dim; ++k) {
             dCur[k] = dNext[k];

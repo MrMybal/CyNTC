@@ -13,7 +13,6 @@ option(CYNTC_BUILD_TESTS "Build CPU and Vulkan test suites" ON)
 option(CYNTC_BUILD_BENCH "Build Vulkan benchmark suite" ON)
 
 set(CYNTC_SLANGC_PATH "" CACHE FILEPATH "Optional explicit path to slangc executable")
-set(CYNTC_SLANG_VERSION "2026.23" CACHE STRING "Slang release version to fetch if slangc is not installed")
 
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 
@@ -64,11 +63,6 @@ if(CYNTC_ENABLE_VULKAN)
     file(MAKE_DIRECTORY "${CYNTC_SHADER_GEN_DIR}")
 
     set(CYNTC_COMMON_SLANG_DEPS
-        "${CYNNL_PUBLIC_SHADERS_DIR}/cynnl.slang"
-        "${CYNNL_PUBLIC_SHADERS_DIR}/cynnl_common.slang"
-        "${CYNNL_PUBLIC_SHADERS_DIR}/cynnl_encodings.slang"
-        "${CYNNL_PUBLIC_SHADERS_DIR}/cynnl_mlp_inline.slang"
-        "${CYNNL_PUBLIC_SHADERS_DIR}/cynnl_coopvec.slang"
         "${CMAKE_CURRENT_SOURCE_DIR}/shaders/common/cyntc_types.slang"
         "${CMAKE_CURRENT_SOURCE_DIR}/shaders/common/cyntc_grid.slang"
         "${CMAKE_CURRENT_SOURCE_DIR}/shaders/encoders/cyntc_bcn.slang"
@@ -210,15 +204,21 @@ if(CYNTC_ENABLE_VULKAN)
         DEPENDS ${CYNTC_COMMON_SLANG_DEPS}
     )
 
-    cyntc_add_slang_shader(
-        NAME train_adam
-        SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/shaders/train/cyntc_adam.slang"
-        ENTRY mainAdamUpdate
-        STAGE compute
-        PROFILE spirv_1_5
-        OUTPUT_DIR "${CYNTC_SHADER_GEN_DIR}"
-        DEPENDS ${CYNTC_COMMON_SLANG_DEPS}
-    )
+    # GPU optimizer built on CyNNL's public cynnl_optim module (cynnlAdamStep)
+    foreach(_optim_entry check adam finalize)
+        string(SUBSTRING "${_optim_entry}" 0 1 _first)
+        string(SUBSTRING "${_optim_entry}" 1 -1 _rest)
+        string(TOUPPER "${_first}" _first)
+        cyntc_add_slang_shader(
+            NAME train_optim_${_optim_entry}
+            SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/shaders/train/cyntc_optim.slang"
+            ENTRY mainOptim${_first}${_rest}
+            STAGE compute
+            PROFILE spirv_1_5
+            OUTPUT_DIR "${CYNTC_SHADER_GEN_DIR}"
+            DEPENDS ${CYNTC_COMMON_SLANG_DEPS}
+        )
+    endforeach()
 
     add_custom_target(cyntc_shaders_build DEPENDS
         "${CYNTC_SHADER_GEN_DIR}/mode_a_fp16_spv.hpp"
@@ -234,7 +234,9 @@ if(CYNTC_ENABLE_VULKAN)
         "${CYNTC_SHADER_GEN_DIR}/hw_sample_verify_spv.hpp"
         "${CYNTC_SHADER_GEN_DIR}/train_step_spv.hpp"
         "${CYNTC_SHADER_GEN_DIR}/train_step_atomicf32_spv.hpp"
-        "${CYNTC_SHADER_GEN_DIR}/train_adam_spv.hpp"
+        "${CYNTC_SHADER_GEN_DIR}/train_optim_check_spv.hpp"
+        "${CYNTC_SHADER_GEN_DIR}/train_optim_adam_spv.hpp"
+        "${CYNTC_SHADER_GEN_DIR}/train_optim_finalize_spv.hpp"
     )
 
     add_library(cyntc_shaders INTERFACE)
@@ -281,6 +283,7 @@ set(CYNTC_ENCODE_SOURCES
 )
 if(CYNTC_ENABLE_VULKAN)
     list(APPEND CYNTC_ENCODE_SOURCES
+        src/encode/gpu/gpu_device.cpp
         src/encode/gpu/gpu_trainer.cpp
         src/encode/gpu/gpu_bc7_hints.cpp
     )
@@ -355,7 +358,7 @@ if(CYNTC_BUILD_TESTS)
                 cyntc_runtime
                 cyntc_encode
                 cyntc_shaders
-                volk
+                cynnl::volk
                 doctest::doctest
                 cyntc_warnings
         )
@@ -376,7 +379,7 @@ if(CYNTC_BUILD_BENCH AND CYNTC_ENABLE_VULKAN)
         PRIVATE
             cyntc_runtime
             cyntc_encode
-            volk
+            cynnl::volk
             cyntc_warnings
     )
 endif()

@@ -36,7 +36,16 @@ struct RuntimeCreateInfo {
     PFN_vkGetDeviceProcAddr get_device_proc_addr = nullptr;
     VkInstance instance = VK_NULL_HANDLE;
     uint32_t compute_queue_family = 0;
-    // Caller indicates which optional device extensions/features were enabled on VkDevice
+    // What the host REALLY enabled on `device` (CyNNL >= 0.3): the feature chain exactly as passed to
+    // VkDeviceCreateInfo::pNext and the enabled device extensions. When set, every capability
+    // (DP4a, CoopMat, CoopVec, float atomics, FP16...) is the intersection of supported AND enabled,
+    // so pipelines needing a feature that was not enabled are never created. Only read during init().
+    // cynnl::vk::queryDeviceRequirements() lists what to enable (see queryRuntimeDeviceRequirements).
+    const void* enabled_feature_chain = nullptr;
+    const char* const* enabled_extension_names = nullptr;
+    uint32_t enabled_extension_count = 0;
+    VkPipelineCache pipeline_cache = VK_NULL_HANDLE; // optional, not owned
+    // Optional additional opt-outs (a backend is used only if enabled here AND on the device)
     bool enable_coop_matrix = false;
     bool enable_coop_vector = false;
     bool enable_subgroup_size_control = false;
@@ -95,6 +104,17 @@ VkFormat toVkFormat(DesktopFormat fmt, ColorSpace cs = ColorSpace::Linear) noexc
 VkFormat toVkFormat(ArmFormat fmt, ColorSpace cs = ColorSpace::Linear) noexcept;
 uint32_t blockByteSize(DesktopFormat fmt) noexcept;
 uint32_t blockByteSize(ArmFormat fmt) noexcept;
+
+// What to enable on the host's VkDevice for every CyNTC runtime path: CyNNL's requirements
+// (cynnl::vk::queryDeviceRequirements: FP16, DP4a, CoopMat, CoopVec, push descriptors...) plus, when
+// the device supports them, textureCompressionBC / textureCompressionASTC_LDR for sampling the
+// transcoded blocks. Merge `extensions` and `featureChain()` into VkDeviceCreateInfo, then pass the
+// same pointers as RuntimeCreateInfo::enabled_feature_chain / enabled_extension_names.
+cynnl::Result<cynnl::vk::DeviceRequirements> queryRuntimeDeviceRequirements(
+    VkInstance instance,
+    VkPhysicalDevice physical_device,
+    const cynnl::vk::DeviceRequirementsRequest& request = {},
+    PFN_vkGetInstanceProcAddr get_instance_proc_addr = nullptr);
 
 // Engine-agnostic Vulkan 1.3 runtime handle backed by cynnl::vk::VkContext (never owns VkDevice or VkInstance)
 class VulkanRuntime {
