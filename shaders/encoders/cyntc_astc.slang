@@ -5,6 +5,9 @@
 //   - ASTC 4x4 RGBA  : 1 partition, 4x4x2-bit weight grid (bm=0x042), CEM 12 (RGBA Direct 8-bit)
 //   - ASTC 6x6 RGB   : 1 partition, 5x5x2-bit weight grid (bm=0x0E2), CEM 8  (RGB Direct 8-bit, HW bilinear infill)
 //   - ASTC 6x6 RGBA  : 1 partition, 4x4x2-bit weight grid (bm=0x042), CEM 12 (RGBA Direct 8-bit, HW bilinear infill)
+// Endpoint ordering: CEM 8 / CEM 12 decoders (decode_rgb_direct / decode_rgba_direct) swap the endpoints and
+// apply blue contraction when sum(e1.rgb) < sum(e0.rgb). The encoders always emit endpoints ordered so that
+// sum(e1.rgb) >= sum(e0.rgb) (see astcOrderDirectEndpoints), so the blue-contract path is never taken.
 // License: MIT (Clean-Room)
 
 module cyntc_astc;
@@ -68,6 +71,24 @@ uint4 encodeAstcVoidExtent(float4 c) {
     uint w2 = (r & 0xFFFFu) | ((g & 0xFFFFu) << 16u);
     uint w3 = (b & 0xFFFFu) | ((a & 0xFFFFu) << 16u);
     return uint4(w0, w1, w2, w3);
+}
+
+// ASTC LDR direct endpoint ordering rule (Khronos Data Format Spec, decode_rgb_direct / decode_rgba_direct):
+//   s0 = v0 + v2 + v4, s1 = v1 + v3 + v5 (unquantized RGB values of e0 / e1)
+//   if (s1 < s0) the decoder SWAPS the endpoints and applies blue contraction
+//   (r = (r + b) >> 1, g = (g + b) >> 1) to both of them.
+// Our endpoints are stored in the 0..255 range, whose unquantized value equals the stored value, so the
+// decision is taken here on exactly the values the decoder will compare. If the order would trigger the
+// blue-contract path, swap e0/e1 (alpha included). Callers derive the weights from the swapped endpoints,
+// which inverts them (w -> maxQ - w) and preserves the decoded colors. Ties (s1 == s0) decode directly.
+void astcOrderDirectEndpoints(inout uint4 e0, inout uint4 e1) {
+    uint s0 = e0.x + e0.y + e0.z;
+    uint s1 = e1.x + e1.y + e1.z;
+    if (s1 < s0) {
+        uint4 t = e0;
+        e0 = e1;
+        e1 = t;
+    }
 }
 
 // Principal-axis endpoint finder for 16-pixel (4x4) or 36-pixel (6x6) blocks
@@ -152,6 +173,8 @@ public uint4 encodeAstc4x4Block(float4 pixels16[16]) {
 
     uint4 e0 = uint4(round(epMin * 255.0));
     uint4 e1 = uint4(round(epMax * 255.0));
+    // Must run on the quantized endpoints and BEFORE the weights are derived from f0 -> f1.
+    astcOrderDirectEndpoints(e0, e1);
     float4 f0 = float4(e0) * (1.0 / 255.0);
     float4 f1 = float4(e1) * (1.0 / 255.0);
     if (!hasAlpha) { f0.w = 1.0; f1.w = 1.0; }
@@ -215,6 +238,8 @@ public uint4 encodeAstc6x6Block(float4 pixels36[36]) {
 
     uint4 e0 = uint4(round(epMin * 255.0));
     uint4 e1 = uint4(round(epMax * 255.0));
+    // Must run on the quantized endpoints and BEFORE the weights are derived from f0 -> f1.
+    astcOrderDirectEndpoints(e0, e1);
     float4 f0 = float4(e0) * (1.0 / 255.0);
     float4 f1 = float4(e1) * (1.0 / 255.0);
     if (!hasAlpha) { f0.w = 1.0; f1.w = 1.0; }

@@ -2,6 +2,7 @@
 #include <cyntc/core/format.hpp>
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 
 namespace cyntc::ref {
@@ -407,7 +408,7 @@ bool decodeAstcLdrBlock(
     }
 
     // Single-partition, non-dual-plane LDR subset (CEM 8 = RGB Direct 8-bit, CEM 12 = RGBA Direct 8-bit)
-    // using power-of-two weight grids (4x4x3bit or 4x4x4bit for 4x4; 6x6x2bit for 6x6).
+    // with pure binary (non-BISE) weight ranges of 1..5 bits and any weight grid up to the block footprint.
     BitReader br{block, 0};
     const uint32_t bm = br.read(11);
     const uint32_t part_count = br.read(2) + 1u;
@@ -441,31 +442,67 @@ bool decodeAstcLdrBlock(
         return false;
     }
 
-    // Map (high, r) to pure binary weight bit depths (1, 2, 3, 4 bits)
+    // Map (high, r) to the pure binary weight ranges (Khronos ASTC weight range table):
+    //   H=0: r=2 -> 0..1 (1 bit), r=4 -> 0..3 (2 bits), r=7 -> 0..7 (3 bits)
+    //   H=1: r=4 -> 0..15 (4 bits), r=7 -> 0..31 (5 bits)
+    // Trit/quint (BISE) weight ranges are not supported by this reference subset.
     if (high == 0u && r == 2u) weight_bits = 1u;
     else if (high == 0u && r == 4u) weight_bits = 2u;
     else if (high == 0u && r == 7u) weight_bits = 3u;
-    else if (high == 1u && r == 3u) weight_bits = 4u;
+    else if (high == 1u && r == 4u) weight_bits = 4u;
+    else if (high == 1u && r == 7u) weight_bits = 5u;
     else return false;
 
     if (grid_w == 0 || grid_h == 0 || grid_w > block_w || grid_h > block_h) {
         return false;
     }
 
-    // Endpoints start at bit 17 (8-bit unquantized values for CEM 8 = 6 bytes, CEM 12 = 8 bytes)
-    uint8_t e0[4] = {0, 0, 0, 255};
-    uint8_t e1[4] = {255, 255, 255, 255};
-    if (cem == 8u) {
-        e0[0] = static_cast<uint8_t>(br.read(8)); e1[0] = static_cast<uint8_t>(br.read(8));
-        e0[1] = static_cast<uint8_t>(br.read(8)); e1[1] = static_cast<uint8_t>(br.read(8));
-        e0[2] = static_cast<uint8_t>(br.read(8)); e1[2] = static_cast<uint8_t>(br.read(8));
-    } else if (cem == 12u) {
-        e0[0] = static_cast<uint8_t>(br.read(8)); e1[0] = static_cast<uint8_t>(br.read(8));
-        e0[1] = static_cast<uint8_t>(br.read(8)); e1[1] = static_cast<uint8_t>(br.read(8));
-        e0[2] = static_cast<uint8_t>(br.read(8)); e1[2] = static_cast<uint8_t>(br.read(8));
-        e0[3] = static_cast<uint8_t>(br.read(8)); e1[3] = static_cast<uint8_t>(br.read(8));
-    } else {
+    // Spec: the weight data must occupy 24..96 bits, otherwise the block is an error block.
+    const uint32_t num_grid_w = grid_w * grid_h;
+    const uint32_t total_weight_bits = num_grid_w * weight_bits;
+    if (total_weight_bits < 24u || total_weight_bits > 96u) {
         return false;
+    }
+
+    // Endpoints start at bit 17. The color endpoint quantization range is the largest one whose
+    // encoding fits in the remaining bits; this subset only supports the 0..255 (8-bit binary) range,
+    // which is selected exactly when 8 bits per value fit (it is the largest range there is).
+    const uint32_t num_values = (cem == 8u) ? 6u : (cem == 12u) ? 8u : 0u;
+    if (num_values == 0u) {
+        return false;
+    }
+    if (num_values * 8u > 128u - 17u - total_weight_bits) {
+        return false;
+    }
+    uint32_t v[8] = {0, 0, 0, 0, 0, 0, 255, 255};
+    for (uint32_t i = 0; i < num_values; ++i) {
+        v[i] = br.read(8); // 8-bit range: unquantized value == stored value
+    }
+
+    // decode_rgb_direct (CEM 8) / decode_rgba_direct (CEM 12), Khronos Data Format Spec, ASTC LDR:
+    //   s0 = v0 + v2 + v4, s1 = v1 + v3 + v5   (RGB only, on unquantized values)
+    //   if (s1 >= s0): e0 = (v0, v2, v4, v6), e1 = (v1, v3, v5, v7)
+    //   else:          e0 = blue_contract(v1, v3, v5, v7), e1 = blue_contract(v0, v2, v4, v6)
+    //   blue_contract(r, g, b, a) = ((r + b) >> 1, (g + b) >> 1, b, a)
+    // For CEM 8, v6 = v7 = 0xFF (alpha is always opaque).
+    uint8_t e0[4]{};
+    uint8_t e1[4]{};
+    const uint32_t s0 = v[0] + v[2] + v[4];
+    const uint32_t s1 = v[1] + v[3] + v[5];
+    if (s1 >= s0) {
+        for (uint32_t c = 0; c < 4; ++c) {
+            e0[c] = static_cast<uint8_t>(v[c * 2u]);
+            e1[c] = static_cast<uint8_t>(v[c * 2u + 1u]);
+        }
+    } else {
+        auto blueContract = [](uint32_t r_, uint32_t g_, uint32_t b_, uint32_t a_, uint8_t out[4]) {
+            out[0] = static_cast<uint8_t>((r_ + b_) >> 1);
+            out[1] = static_cast<uint8_t>((g_ + b_) >> 1);
+            out[2] = static_cast<uint8_t>(b_);
+            out[3] = static_cast<uint8_t>(a_);
+        };
+        blueContract(v[1], v[3], v[5], v[7], e0);
+        blueContract(v[0], v[2], v[4], v[6], e1);
     }
 
     // Weights are stored bit-reversed from bit 127 downwards
@@ -474,8 +511,20 @@ bool decodeAstcLdrBlock(
         return (static_cast<uint32_t>(block[bit_idx >> 3]) >> (bit_idx & 7u)) & 1u;
     };
 
-    const uint32_t max_q = (1u << weight_bits) - 1u;
-    const uint32_t num_grid_w = grid_w * grid_h;
+    // Spec weight unquantization for pure binary ranges: bit-replicate to 6 bits, then if > 32 add 1
+    // (maps to 0..64).
+    auto unquantizeWeight = [](uint32_t q, uint32_t bits) -> uint32_t {
+        uint32_t u = 0;
+        switch (bits) {
+            case 1u: u = q ? 63u : 0u; break;
+            case 2u: u = (q << 4) | (q << 2) | q; break;
+            case 3u: u = (q << 3) | q; break;
+            case 4u: u = (q << 2) | (q >> 2); break;
+            default: u = (q << 1) | (q >> 4); break;
+        }
+        return (u > 32u) ? (u + 1u) : u;
+    };
+
     uint32_t grid_weights[36]{};
     uint32_t rev_cursor = 0;
     for (uint32_t i = 0; i < num_grid_w; ++i) {
@@ -483,7 +532,7 @@ bool decodeAstcLdrBlock(
         for (uint32_t b = 0; b < weight_bits; ++b) {
             q |= readRevBit(rev_cursor++) << b;
         }
-        grid_weights[i] = (max_q > 0) ? ((q * 64u + (max_q >> 1)) / max_q) : 0u;
+        grid_weights[i] = unquantizeWeight(q, weight_bits);
     }
 
     if (grid_w == block_w && grid_h == block_h) {
@@ -528,6 +577,200 @@ bool decodeAstcLdrBlock(
             for (uint32_t c = 0; c < 4; ++c) {
                 out_rgba[px_idx * 4u + c] = interpWeight(e0[c], e1[c], w);
             }
+        }
+    }
+    return true;
+}
+
+namespace {
+
+using Float4 = std::array<float, 4>;
+
+struct AstcBitWriter {
+    uint8_t* out;
+    uint32_t pos = 0;
+
+    void write(uint32_t val, uint32_t bits) noexcept {
+        for (uint32_t i = 0; i < bits; ++i, ++pos) {
+            if ((val >> i) & 1u) out[pos >> 3] |= static_cast<uint8_t>(1u << (pos & 7u));
+        }
+    }
+
+    // ASTC weight bits are stored bit-reversed starting from bit 127 downwards
+    void setRevBit(uint32_t rev_idx, uint32_t bit) noexcept {
+        if (!bit) return;
+        const uint32_t p = 127u - rev_idx;
+        out[p >> 3] |= static_cast<uint8_t>(1u << (p & 7u));
+    }
+};
+
+inline float dot4(const Float4& a, const Float4& b) noexcept {
+    return a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3];
+}
+
+inline Float4 sub4(const Float4& a, const Float4& b) noexcept {
+    return {a[0] - b[0], a[1] - b[1], a[2] - b[2], a[3] - b[3]};
+}
+
+inline uint32_t quantUnorm8(float v) noexcept {
+    return static_cast<uint32_t>(std::lround(std::clamp(v, 0.0f, 1.0f) * 255.0f));
+}
+
+void writeAstcVoidExtent(const Float4& c, uint8_t out[16]) noexcept {
+    std::memset(out, 0, 16);
+    // Bits [8:0] = 0x1FC, bit 9 = 0 (LDR), bits [63:10] = all 1s (constant color void-extent)
+    const uint32_t w0 = 0xFFFFFDFCu;
+    for (uint32_t i = 0; i < 4; ++i) out[i] = static_cast<uint8_t>(w0 >> (8u * i));
+    for (uint32_t i = 4; i < 8; ++i) out[i] = 0xFFu;
+    for (uint32_t ch = 0; ch < 4; ++ch) {
+        const uint32_t v16 = quantUnorm8(c[ch]) * 257u;
+        out[8 + ch * 2] = static_cast<uint8_t>(v16 & 0xFFu);
+        out[9 + ch * 2] = static_cast<uint8_t>(v16 >> 8);
+    }
+}
+
+} // namespace
+
+bool encodeAstcLdrBlock(
+    const float* rgba,
+    uint32_t block_w,
+    uint32_t block_h,
+    uint8_t out_block[16]) noexcept {
+    if (!rgba || !out_block || block_w != block_h || (block_w != 4u && block_w != 6u)) {
+        return false;
+    }
+    const uint32_t n = block_w * block_h;
+
+    Float4 px[36]{};
+    float min_a = 1.0f;
+    for (uint32_t i = 0; i < n; ++i) {
+        for (uint32_t c = 0; c < 4; ++c) px[i][c] = std::clamp(rgba[i * 4u + c], 0.0f, 1.0f);
+        min_a = std::min(min_a, px[i][3]);
+    }
+    const bool has_alpha = (min_a < 0.995f);
+    if (!has_alpha) {
+        for (uint32_t i = 0; i < n; ++i) px[i][3] = 1.0f;
+    }
+
+    // Principal-axis endpoint search (same as astcPrincipalEndpoints4 in the Slang encoder)
+    Float4 mean{0.0f, 0.0f, 0.0f, 0.0f};
+    for (uint32_t i = 0; i < n; ++i) {
+        for (uint32_t c = 0; c < 4; ++c) mean[c] += px[i][c];
+    }
+    for (uint32_t c = 0; c < 4; ++c) mean[c] /= static_cast<float>(n);
+
+    float max_d2 = -1.0f;
+    Float4 axis{1.0f, 0.0f, 0.0f, 0.0f};
+    for (uint32_t i = 0; i < n; ++i) {
+        const Float4 d = sub4(px[i], mean);
+        const float d2 = dot4(d, d);
+        if (d2 > max_d2) { max_d2 = d2; axis = d; }
+    }
+    if (max_d2 <= 1e-6f) {
+        writeAstcVoidExtent(mean, out_block);
+        return true;
+    }
+
+    auto normalize = [](Float4& v) {
+        const float len = std::sqrt(dot4(v, v));
+        for (float& x : v) x /= len;
+    };
+    normalize(axis);
+    for (uint32_t it = 0; it < 2u; ++it) {
+        Float4 cov{0.0f, 0.0f, 0.0f, 0.0f};
+        for (uint32_t i = 0; i < n; ++i) {
+            const Float4 d = sub4(px[i], mean);
+            const float proj = dot4(d, axis);
+            for (uint32_t c = 0; c < 4; ++c) cov[c] += d[c] * proj;
+        }
+        if (dot4(cov, cov) > 1e-10f) {
+            axis = cov;
+            normalize(axis);
+        }
+    }
+
+    float t_min = 1e9f, t_max = -1e9f;
+    Float4 ep_min = mean, ep_max = mean;
+    for (uint32_t i = 0; i < n; ++i) {
+        const float t = dot4(sub4(px[i], mean), axis);
+        if (t < t_min) { t_min = t; ep_min = px[i]; }
+        if (t > t_max) { t_max = t; ep_max = px[i]; }
+    }
+
+    uint32_t e0[4], e1[4];
+    for (uint32_t c = 0; c < 4; ++c) {
+        e0[c] = quantUnorm8(ep_min[c]);
+        e1[c] = quantUnorm8(ep_max[c]);
+    }
+    // Endpoint ordering rule (see decodeAstcLdrBlock / astcOrderDirectEndpoints in the Slang encoder):
+    // the decoder swaps + blue-contracts when sum(e1.rgb) < sum(e0.rgb) on the unquantized values, which
+    // for the 0..255 range are the stored values. Swap here so the direct path is always taken; the
+    // weights derived below from the swapped endpoints are inverted accordingly.
+    if (e1[0] + e1[1] + e1[2] < e0[0] + e0[1] + e0[2]) {
+        for (uint32_t c = 0; c < 4; ++c) std::swap(e0[c], e1[c]);
+    }
+
+    Float4 f0, f1;
+    for (uint32_t c = 0; c < 4; ++c) {
+        f0[c] = static_cast<float>(e0[c]) * (1.0f / 255.0f);
+        f1[c] = static_cast<float>(e1[c]) * (1.0f / 255.0f);
+    }
+    if (!has_alpha) { f0[3] = 1.0f; f1[3] = 1.0f; }
+    const Float4 dir = sub4(f1, f0);
+    const float denom = std::max(dot4(dir, dir), 1e-8f);
+
+    float px_t[36]{};
+    for (uint32_t i = 0; i < n; ++i) {
+        px_t[i] = std::clamp(dot4(sub4(px[i], f0), dir) / denom, 0.0f, 1.0f);
+    }
+
+    // Block mode / CEM / weight grid selection (identical to the Slang encoders):
+    //   4x4 opaque: bm=0x053 (4x4 grid, 3-bit), CEM 8 | 4x4 alpha: bm=0x042 (4x4 grid, 2-bit), CEM 12
+    //   6x6 opaque: bm=0x0E2 (5x5 grid, 2-bit), CEM 8 | 6x6 alpha: bm=0x042 (4x4 grid, 2-bit), CEM 12
+    const bool is6 = (block_w == 6u);
+    const uint32_t block_mode = has_alpha ? 0x042u : (is6 ? 0x0E2u : 0x053u);
+    const uint32_t cem = has_alpha ? 12u : 8u;
+    const uint32_t weight_bits = (has_alpha || is6) ? 2u : 3u;
+    const uint32_t grid_dim = is6 ? (has_alpha ? 4u : 5u) : 4u;
+    const float max_q = static_cast<float>((1u << weight_bits) - 1u);
+
+    std::memset(out_block, 0, 16);
+    AstcBitWriter bw{out_block, 0};
+    bw.write(block_mode, 11u);
+    bw.write(0u, 2u); // 1 partition
+    bw.write(cem, 4u);
+    const uint32_t num_ch = has_alpha ? 4u : 3u;
+    for (uint32_t c = 0; c < num_ch; ++c) {
+        bw.write(e0[c], 8u);
+        bw.write(e1[c], 8u);
+    }
+
+    uint32_t rev_cursor = 0;
+    auto emitWeight = [&](float t) {
+        const uint32_t q = static_cast<uint32_t>(std::clamp(std::round(t * max_q), 0.0f, max_q));
+        for (uint32_t b = 0; b < weight_bits; ++b) bw.setRevBit(rev_cursor++, (q >> b) & 1u);
+    };
+
+    if (!is6) {
+        for (uint32_t i = 0; i < n; ++i) emitWeight(px_t[i]);
+        return true;
+    }
+
+    // Resample the 6x6 ideal weights onto the grid_dim x grid_dim weight grid (bilinear)
+    const float scale = 5.0f / static_cast<float>(grid_dim - 1u);
+    for (uint32_t gy = 0; gy < grid_dim; ++gy) {
+        const float sy = static_cast<float>(gy) * scale;
+        const uint32_t y0 = std::min(static_cast<uint32_t>(std::floor(sy)), 5u);
+        const uint32_t y1 = std::min(y0 + 1u, 5u);
+        const float fy = sy - static_cast<float>(y0);
+        for (uint32_t gx = 0; gx < grid_dim; ++gx) {
+            const float sx = static_cast<float>(gx) * scale;
+            const uint32_t x0 = std::min(static_cast<uint32_t>(std::floor(sx)), 5u);
+            const uint32_t x1 = std::min(x0 + 1u, 5u);
+            const float fx = sx - static_cast<float>(x0);
+            const float top = px_t[y0 * 6u + x0] + (px_t[y0 * 6u + x1] - px_t[y0 * 6u + x0]) * fx;
+            const float bot = px_t[y1 * 6u + x0] + (px_t[y1 * 6u + x1] - px_t[y1 * 6u + x0]) * fx;
+            emitWeight(top + (bot - top) * fy);
         }
     }
     return true;
