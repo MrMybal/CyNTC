@@ -352,6 +352,7 @@ if(CYNTC_BUILD_TESTS)
             tests/vulkan/test_gpu_encoder.cpp
             tests/vulkan/test_mode_bc_bcn.cpp
             tests/vulkan/test_phase3_astc_coop.cpp
+            tests/vulkan/test_runtime_robustness.cpp
         )
         target_link_libraries(cyntc-tests-vulkan
             PRIVATE
