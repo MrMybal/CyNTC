@@ -32,114 +32,156 @@ constexpr float kW3[8] = {
    37.0f/64.0f, 46.0f/64.0f, 55.0f/64.0f, 64.0f/64.0f
 };
 
-float evalMode6Mse(const float blk[16][4]) noexcept {
-    float mean[4]{};
-    for (int i = 0; i < 16; ++i)
-        for (int c = 0; c < 4; ++c) mean[c] += std::clamp(blk[i][c], 0.0f, 1.0f);
-    for (int c = 0; c < 4; ++c) mean[c] *= (1.0f / 16.0f);
+// CPU mirror of encodeBc7Mode6 / encodeBc7Mode1Partition in shaders/encoders/cyntc_bcn.slang:
+// the hint is the mode/partition with the lowest error after real BC7 endpoint quantization
+// (PCA endpoints, p-bits, index rounding), exactly what the GPU hint kernel computes.
 
-    float axis[4] = {1, 0, 0, 0};
-    float max_d2 = -1.0f;
+template <int N>
+float dotN(const float* a, const float* b) noexcept {
+    float r = 0.0f;
+    for (int c = 0; c < N; ++c) r += a[c] * b[c];
+    return r;
+}
+
+template <int N>
+void normalizeN(float* v) noexcept {
+    const float inv = 1.0f / std::sqrt(dotN<N>(v, v));
+    for (int c = 0; c < N; ++c) v[c] *= inv;
+}
+
+// Principal-axis endpoints over the pixels of one subset (N = 3 or 4 channels, clamped to [0,1]).
+template <int N>
+void principalEndpoints(const float blk[16][4], uint16_t mask, int subset, bool use_mask, int power_iters,
+                        float ep_min[N], float ep_max[N]) noexcept {
+    auto in = [&](int i) { return !use_mask || static_cast<int>((mask >> i) & 1u) == subset; };
+    float mean[N]{};
+    float cnt = 0.0f;
     for (int i = 0; i < 16; ++i) {
-        float d2 = 0.0f;
-        float d[4]{};
-        for (int c = 0; c < 4; ++c) { d[c] = std::clamp(blk[i][c], 0.0f, 1.0f) - mean[c]; d2 += d[c] * d[c]; }
-        if (d2 > max_d2) { max_d2 = d2; for (int c = 0; c < 4; ++c) axis[c] = d[c]; }
+        if (!in(i)) continue;
+        for (int c = 0; c < N; ++c) mean[c] += std::clamp(blk[i][c], 0.0f, 1.0f);
+        cnt += 1.0f;
     }
-    float mn[4]{}, mx[4]{};
-    for (int c = 0; c < 4; ++c) { mn[c] = mean[c]; mx[c] = mean[c]; }
-    if (max_d2 > 1e-8f) {
-        float tmin = 1e9f, tmax = -1e9f;
+    if (use_mask) {
+        for (int c = 0; c < N; ++c) mean[c] /= std::max(cnt, 1.0f);
+    } else {
+        for (int c = 0; c < N; ++c) mean[c] *= (1.0f / 16.0f);
+    }
+    for (int c = 0; c < N; ++c) { ep_min[c] = mean[c]; ep_max[c] = mean[c]; }
+
+    float max_d2 = -1.0f;
+    float axis[N]{};
+    axis[0] = 1.0f;
+    for (int i = 0; i < 16; ++i) {
+        if (!in(i)) continue;
+        float d[N];
+        for (int c = 0; c < N; ++c) d[c] = std::clamp(blk[i][c], 0.0f, 1.0f) - mean[c];
+        const float d2 = dotN<N>(d, d);
+        if (d2 > max_d2) { max_d2 = d2; for (int c = 0; c < N; ++c) axis[c] = d[c]; }
+    }
+    if (max_d2 <= 1e-8f) return;
+
+    normalizeN<N>(axis);
+    for (int it = 0; it < power_iters; ++it) {
+        float cov[N]{};
         for (int i = 0; i < 16; ++i) {
-            float t = 0.0f;
-            for (int c = 0; c < 4; ++c) t += (std::clamp(blk[i][c], 0.0f, 1.0f) - mean[c]) * axis[c];
-            if (t < tmin) { tmin = t; for (int c = 0; c < 4; ++c) mn[c] = std::clamp(blk[i][c], 0.0f, 1.0f); }
-            if (t > tmax) { tmax = t; for (int c = 0; c < 4; ++c) mx[c] = std::clamp(blk[i][c], 0.0f, 1.0f); }
+            if (!in(i)) continue;
+            float d[N];
+            for (int c = 0; c < N; ++c) d[c] = std::clamp(blk[i][c], 0.0f, 1.0f) - mean[c];
+            const float t = dotN<N>(d, axis);
+            for (int c = 0; c < N; ++c) cov[c] += d[c] * t;
+        }
+        if (dotN<N>(cov, cov) > 1e-10f) {
+            for (int c = 0; c < N; ++c) axis[c] = cov[c];
+            normalizeN<N>(axis);
         }
     }
-    float dir[4]{};
-    float denom = 0.0f;
-    for (int c = 0; c < 4; ++c) {
-        dir[c] = mx[c] - mn[c];
-        denom += dir[c] * dir[c];
+    float t_min = 1e9f, t_max = -1e9f;
+    for (int i = 0; i < 16; ++i) {
+        if (!in(i)) continue;
+        float p[N], d[N];
+        for (int c = 0; c < N; ++c) { p[c] = std::clamp(blk[i][c], 0.0f, 1.0f); d[c] = p[c] - mean[c]; }
+        const float t = dotN<N>(d, axis);
+        if (t < t_min) { t_min = t; for (int c = 0; c < N; ++c) ep_min[c] = p[c]; }
+        if (t > t_max) { t_max = t; for (int c = 0; c < N; ++c) ep_max[c] = p[c]; }
     }
+}
+
+inline uint32_t roundToUint(float v) noexcept { return static_cast<uint32_t>(std::round(v)); }
+
+float evalMode6Mse(const float blk[16][4]) noexcept {
+    float mn[4], mx[4];
+    principalEndpoints<4>(blk, 0, 0, false, 2, mn, mx);
+    uint32_t q0[4], q1[4];
+    for (int c = 0; c < 4; ++c) {
+        q0[c] = roundToUint(std::clamp(mn[c], 0.0f, 1.0f) * 255.0f);
+        q1[c] = roundToUint(std::clamp(mx[c], 0.0f, 1.0f) * 255.0f);
+    }
+    const uint32_t p0 = ((q0[0] & 1u) + (q0[1] & 1u) + (q0[2] & 1u) + (q0[3] & 1u) >= 2u) ? 1u : 0u;
+    const uint32_t p1 = ((q1[0] & 1u) + (q1[1] & 1u) + (q1[2] & 1u) + (q1[3] & 1u) >= 2u) ? 1u : 0u;
+    float f0[4], f1[4], dir[4];
+    for (int c = 0; c < 4; ++c) {
+        f0[c] = static_cast<float>(((q0[c] >> 1u) << 1u) | p0) * (1.0f / 255.0f);
+        f1[c] = static_cast<float>(((q1[c] >> 1u) << 1u) | p1) * (1.0f / 255.0f);
+        dir[c] = f1[c] - f0[c];
+    }
+    const float denom = dotN<4>(dir, dir);
     float mse = 0.0f;
     for (int i = 0; i < 16; ++i) {
-        int k = 0;
+        float p[4], pf[4];
+        for (int c = 0; c < 4; ++c) { p[c] = std::clamp(blk[i][c], 0.0f, 1.0f); pf[c] = p[c] - f0[c]; }
+        uint32_t k = 0;
         if (denom > 1e-8f) {
-            float dotp = 0.0f;
-            for (int c = 0; c < 4; ++c) dotp += (std::clamp(blk[i][c], 0.0f, 1.0f) - mn[c]) * dir[c];
-            k = std::clamp(static_cast<int>(std::lrintf((dotp / denom) * 15.0f)), 0, 15);
+            k = roundToUint(std::clamp(dotN<4>(pf, dir) / denom, 0.0f, 1.0f) * 15.0f);
         }
         const float w = kW4[k];
-        for (int c = 0; c < 4; ++c) {
-            const float rec = mn[c] + w * dir[c];
-            const float d = std::clamp(blk[i][c], 0.0f, 1.0f) - rec;
-            mse += d * d;
-        }
+        float e[4];
+        for (int c = 0; c < 4; ++c) e[c] = p[c] - (f0[c] * (1.0f - w) + f1[c] * w);
+        mse += dotN<4>(e, e);
     }
     return mse;
 }
 
 float evalMode1Mse(const float blk[16][4], uint32_t part) noexcept {
     const uint16_t mask = kBc7Part2Cpu[part & 63u];
-    float mean[2][3]{};
-    float cnt[2]{};
-    for (int i = 0; i < 16; ++i) {
-        const int s = (mask >> i) & 1;
-        for (int c = 0; c < 3; ++c) mean[s][c] += std::clamp(blk[i][c], 0.0f, 1.0f);
-        cnt[s] += 1.0f;
-    }
-    for (int s = 0; s < 2; ++s)
-        for (int c = 0; c < 3; ++c) mean[s][c] /= std::max(cnt[s], 1.0f);
-
-    float mn[2][3]{}, mx[2][3]{};
+    float f0[2][3], f1[2][3];
     for (int s = 0; s < 2; ++s) {
-        for (int c = 0; c < 3; ++c) { mn[s][c] = mean[s][c]; mx[s][c] = mean[s][c]; }
-        float axis[3] = {1, 0, 0};
-        float max_d2 = -1.0f;
-        for (int i = 0; i < 16; ++i) {
-            if (((mask >> i) & 1) != s) continue;
-            float d2 = 0.0f, d[3]{};
-            for (int c = 0; c < 3; ++c) { d[c] = std::clamp(blk[i][c], 0.0f, 1.0f) - mean[s][c]; d2 += d[c] * d[c]; }
-            if (d2 > max_d2) { max_d2 = d2; for (int c = 0; c < 3; ++c) axis[c] = d[c]; }
-        }
-        if (max_d2 > 1e-8f) {
-            float tmin = 1e9f, tmax = -1e9f;
-            for (int i = 0; i < 16; ++i) {
-                if (((mask >> i) & 1) != s) continue;
-                float t = 0.0f;
-                for (int c = 0; c < 3; ++c) t += (std::clamp(blk[i][c], 0.0f, 1.0f) - mean[s][c]) * axis[c];
-                if (t < tmin) { tmin = t; for (int c = 0; c < 3; ++c) mn[s][c] = std::clamp(blk[i][c], 0.0f, 1.0f); }
-                if (t > tmax) { tmax = t; for (int c = 0; c < 3; ++c) mx[s][c] = std::clamp(blk[i][c], 0.0f, 1.0f); }
-            }
-        }
-    }
-    float dir[2][3]{};
-    float denom[2]{};
-    for (int s = 0; s < 2; ++s) {
+        float mn[3], mx[3];
+        principalEndpoints<3>(blk, mask, s, true, 1, mn, mx);
+        uint32_t q0[3], q1[3];
+        uint32_t ones = 0;
         for (int c = 0; c < 3; ++c) {
-            dir[s][c] = mx[s][c] - mn[s][c];
-            denom[s] += dir[s][c] * dir[s][c];
+            q0[c] = roundToUint(mn[c] * 127.0f);
+            q1[c] = roundToUint(mx[c] * 127.0f);
+            ones += (q0[c] & 1u) + (q1[c] & 1u);
+        }
+        const uint32_t pbit = (ones >= 3u) ? 1u : 0u;
+        for (int c = 0; c < 3; ++c) {
+            // 7-bit (c << 1 | p) unquantized to 8 bits: (v << 1) | (v >> 6)
+            const uint32_t v0 = ((q0[c] >> 1u) << 1u) | pbit;
+            const uint32_t v1 = ((q1[c] >> 1u) << 1u) | pbit;
+            f0[s][c] = static_cast<float>((v0 << 1u) | (v0 >> 6u)) * (1.0f / 255.0f);
+            f1[s][c] = static_cast<float>((v1 << 1u) | (v1 >> 6u)) * (1.0f / 255.0f);
         }
     }
     float mse = 0.0f;
     for (int i = 0; i < 16; ++i) {
         const int s = (mask >> i) & 1;
-        int k = 0;
-        if (denom[s] > 1e-8f) {
-            float dotp = 0.0f;
-            for (int c = 0; c < 3; ++c) dotp += (std::clamp(blk[i][c], 0.0f, 1.0f) - mn[s][c]) * dir[s][c];
-            k = std::clamp(static_cast<int>(std::lrintf((dotp / denom[s]) * 7.0f)), 0, 7);
+        float p[3], pf[3], dir[3];
+        for (int c = 0; c < 3; ++c) {
+            p[c] = std::clamp(blk[i][c], 0.0f, 1.0f);
+            pf[c] = p[c] - f0[s][c];
+            dir[c] = f1[s][c] - f0[s][c];
+        }
+        const float denom = dotN<3>(dir, dir);
+        uint32_t k = 0;
+        if (denom > 1e-8f) {
+            k = roundToUint(std::clamp(dotN<3>(pf, dir) / denom, 0.0f, 1.0f) * 7.0f);
         }
         const float w = kW3[k];
-        for (int c = 0; c < 3; ++c) {
-            const float rec = mn[s][c] + w * dir[s][c];
-            const float d = std::clamp(blk[i][c], 0.0f, 1.0f) - rec;
-            mse += d * d;
-        }
+        float e[3];
+        for (int c = 0; c < 3; ++c) e[c] = p[c] - (f0[s][c] * (1.0f - w) + f1[s][c] * w);
         const float da = std::clamp(blk[i][3], 0.0f, 1.0f) - 1.0f;
-        mse += da * da;
+        mse += dotN<3>(e, e) + da * da;
     }
     return mse;
 }
@@ -195,15 +237,23 @@ bool extractBc7HintsChunk(const CntcAsset& asset, Bc7HintsTable& out_table) {
         std::memcpy(&hdr, c.data.data(), sizeof(hdr));
         if (hdr.version != 1) return false;
 
-        const size_t entries_bytes = static_cast<size_t>(hdr.num_entries) * sizeof(CntcBc7HintEntry);
-        const size_t payload_offset = alignUp(static_cast<uint32_t>(sizeof(hdr) + entries_bytes), kSectionAlign);
+        const uint64_t entries_bytes = static_cast<uint64_t>(hdr.num_entries) * sizeof(CntcBc7HintEntry);
+        if (entries_bytes > c.data.size() - sizeof(hdr)) return false;
+        const uint64_t payload_offset = alignUp64(sizeof(hdr) + entries_bytes, kSectionAlign);
         if (payload_offset > c.data.size()) return false;
 
         out_table.entries.resize(hdr.num_entries);
         if (entries_bytes > 0) {
-            std::memcpy(out_table.entries.data(), c.data.data() + sizeof(hdr), entries_bytes);
+            std::memcpy(out_table.entries.data(), c.data.data() + sizeof(hdr), static_cast<size_t>(entries_bytes));
         }
         out_table.payload.assign(c.data.begin() + static_cast<ptrdiff_t>(payload_offset), c.data.end());
+        for (const auto& e : out_table.entries) {
+            const uint64_t need = static_cast<uint64_t>(e.blocks_x) * e.blocks_y;
+            if (e.byte_offset > out_table.payload.size() || need > out_table.payload.size() - e.byte_offset) {
+                out_table = {};
+                return false;
+            }
+        }
         return true;
     }
     return false;

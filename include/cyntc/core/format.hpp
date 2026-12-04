@@ -8,7 +8,7 @@
 namespace cyntc {
 
 inline constexpr uint32_t kFormatVersionMajor = 1;
-inline constexpr uint32_t kFormatVersionMinor = 0;
+inline constexpr uint32_t kFormatVersionMinor = 1; // 1.1: payload CRC32 (kFileFlagPayloadCrc32)
 inline constexpr uint32_t kFormatVersion = (kFormatVersionMajor << 16) | kFormatVersionMinor;
 
 inline constexpr std::array<uint8_t, 8> kFileMagic = {'C', 'Y', 'N', 'T', 'C', 0x00, 0x01, 0x00};
@@ -20,6 +20,8 @@ inline constexpr uint32_t kMaxLayers     = 4;
 inline constexpr uint32_t kMaxInDim      = 48;
 inline constexpr uint32_t kMaxHiddenDim  = 64;
 inline constexpr uint32_t kMaxOutDim     = 16;
+inline constexpr uint32_t kMaxTextureDim = 65536; // largest accepted width/height (base image and latent grids)
+inline constexpr uint32_t kMaxGridScaleLog2 = 12; // latent grid downscale factor at most 1/4096
 inline constexpr uint32_t kSectionAlign  = 16;
 
 constexpr uint32_t makeFourCC(char a, char b, char c, char d) noexcept {
@@ -43,6 +45,7 @@ enum FileFlags : uint32_t {
     kFileFlagHasBc7Hints      = 1u << 2,
     kFileFlagHasAstcHints     = 1u << 3,
     kFileFlagCompressedChunks = 1u << 4, // Per-chunk MIT LZ77 lossless disk compression
+    kFileFlagPayloadCrc32     = 1u << 5, // CntcFileHeader::payload_crc32 covers every stored chunk byte
 };
 
 enum ChunkFlags : uint32_t {
@@ -114,7 +117,8 @@ struct alignas(8) CntcFileHeader {
     uint32_t header_crc32 = 0;
     uint64_t chunk_table_offset = 0;
     uint64_t total_file_size = 0;
-    uint32_t reserved[2]{};
+    uint32_t payload_crc32 = 0; // CRC32 of bytes [end of chunk table, total_file_size) when kFileFlagPayloadCrc32
+    uint32_t reserved = 0;
 };
 static_assert(sizeof(CntcFileHeader) == 64, "CntcFileHeader must be 64 bytes");
 

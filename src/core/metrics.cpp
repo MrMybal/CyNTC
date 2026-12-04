@@ -1,9 +1,86 @@
 #include <cyntc/core/metrics.hpp>
 
+#include <cynnl/core/thread_pool.hpp>
+
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <vector>
 
 namespace cyntc {
+
+namespace {
+
+// Standard SSIM (Wang et al. 2004): 11x11 Gaussian window (sigma 1.5), K1 = 0.01, K2 = 0.03,
+// evaluated at every position where the window fits inside the image ("valid" region) and
+// averaged over positions and channels. Images smaller than 11 pixels use the largest odd window
+// that fits (with the same sigma).
+double computeSsim(const float* ref, const float* tst, uint32_t width, uint32_t height,
+                   uint32_t channels, double peak) {
+    uint32_t k = std::min<uint32_t>(11u, std::min(width, height));
+    if ((k % 2u) == 0u) --k;
+    if (k == 0u) return 1.0;
+
+    std::array<double, 11> g{};
+    double gsum = 0.0;
+    const int half = static_cast<int>(k / 2u);
+    for (int i = -half; i <= half; ++i) {
+        g[static_cast<size_t>(i + half)] = std::exp(-(i * i) / (2.0 * 1.5 * 1.5));
+        gsum += g[static_cast<size_t>(i + half)];
+    }
+    for (uint32_t i = 0; i < k; ++i) g[i] /= gsum;
+
+    const double c1 = (0.01 * peak) * (0.01 * peak);
+    const double c2 = (0.03 * peak) * (0.03 * peak);
+    const uint32_t out_w = width - k + 1u;
+    const uint32_t out_h = height - k + 1u;
+
+    double total = 0.0;
+    for (uint32_t c = 0; c < channels; ++c) {
+        // Horizontally filtered maps of one input row: mu_x, mu_y, E[x^2], E[y^2], E[xy].
+        auto filterRow = [&](uint32_t y, double* dst /* 5 * out_w */) {
+            const size_t row = static_cast<size_t>(y) * width;
+            for (uint32_t x = 0; x < out_w; ++x) {
+                double sx = 0, sy = 0, sxx = 0, syy = 0, sxy = 0;
+                for (uint32_t t = 0; t < k; ++t) {
+                    const size_t idx = (row + x + t) * channels + c;
+                    const double a = ref[idx];
+                    const double b = tst[idx];
+                    const double w = g[t];
+                    sx += w * a; sy += w * b;
+                    sxx += w * a * a; syy += w * b * b; sxy += w * a * b;
+                }
+                dst[0 * out_w + x] = sx; dst[1 * out_w + x] = sy;
+                dst[2 * out_w + x] = sxx; dst[3 * out_w + x] = syy; dst[4 * out_w + x] = sxy;
+            }
+        };
+        total += cynnl::parallelReduce<double>(out_h, 0.0, [&](uint32_t begin, uint32_t end) {
+            // Ring of k horizontally filtered rows, slid down the output rows of this chunk.
+            std::vector<double> ring(static_cast<size_t>(k) * 5u * out_w);
+            auto slot = [&](uint32_t y) { return ring.data() + static_cast<size_t>(y % k) * 5u * out_w; };
+            for (uint32_t y = begin; y < begin + k - 1u; ++y) filterRow(y, slot(y));
+            double sum = 0.0;
+            for (uint32_t oy = begin; oy < end; ++oy) {
+                filterRow(oy + k - 1u, slot(oy + k - 1u));
+                for (uint32_t x = 0; x < out_w; ++x) {
+                    double m[5] = {0, 0, 0, 0, 0};
+                    for (uint32_t t = 0; t < k; ++t) {
+                        const double* r = slot(oy + t);
+                        for (int q = 0; q < 5; ++q) m[q] += g[t] * r[static_cast<size_t>(q) * out_w + x];
+                    }
+                    const double mx = m[0], my = m[1];
+                    const double vx = m[2] - mx * mx, vy = m[3] - my * my, cxy = m[4] - mx * my;
+                    sum += ((2.0 * mx * my + c1) * (2.0 * cxy + c2)) /
+                           ((mx * mx + my * my + c1) * (vx + vy + c2));
+                }
+            }
+            return sum;
+        }, [](double a, double b) { return a + b; }, 8u);
+    }
+    return total / (static_cast<double>(out_w) * out_h * channels);
+}
+
+} // namespace
 
 QualityMetrics computeQualityMetrics(
     const float* reference,
@@ -44,52 +121,7 @@ QualityMetrics computeQualityMetrics(
         ? 99.99
         : (10.0 * std::log10((peak * peak) / qm.mse));
 
-    // Block-window SSIM (8x8 non-overlapping windows averaged across channels)
-    const double c1 = (0.01 * peak) * (0.01 * peak);
-    const double c2 = (0.03 * peak) * (0.03 * peak);
-    const uint32_t win = std::min<uint32_t>(8u, std::min(width, height));
-
-    double ssim_sum = 0.0;
-    uint64_t ssim_count = 0;
-
-    for (uint32_t y0 = 0; y0 + win <= height; y0 += win) {
-        for (uint32_t x0 = 0; x0 + win <= width; x0 += win) {
-            const double inv_n = 1.0 / static_cast<double>(win * win);
-            for (uint32_t c = 0; c < channels; ++c) {
-                double mu_x = 0.0, mu_y = 0.0;
-                for (uint32_t dy = 0; dy < win; ++dy) {
-                    for (uint32_t dx = 0; dx < win; ++dx) {
-                        const size_t idx = (static_cast<size_t>(y0 + dy) * width + (x0 + dx)) * channels + c;
-                        mu_x += reference[idx];
-                        mu_y += test[idx];
-                    }
-                }
-                mu_x *= inv_n;
-                mu_y *= inv_n;
-
-                double var_x = 0.0, var_y = 0.0, cov_xy = 0.0;
-                for (uint32_t dy = 0; dy < win; ++dy) {
-                    for (uint32_t dx = 0; dx < win; ++dx) {
-                        const size_t idx = (static_cast<size_t>(y0 + dy) * width + (x0 + dx)) * channels + c;
-                        const double vx = reference[idx] - mu_x;
-                        const double vy = test[idx] - mu_y;
-                        var_x += vx * vx;
-                        var_y += vy * vy;
-                        cov_xy += vx * vy;
-                    }
-                }
-                var_x *= inv_n;
-                var_y *= inv_n;
-                cov_xy *= inv_n;
-
-                const double num = (2.0 * mu_x * mu_y + c1) * (2.0 * cov_xy + c2);
-                const double den = (mu_x * mu_x + mu_y * mu_y + c1) * (var_x + var_y + c2);
-                ssim_sum += num / std::max(den, 1e-12);
-                ++ssim_count;
-            }
-        }
-    }
-    qm.ssim = (ssim_count > 0) ? (ssim_sum / static_cast<double>(ssim_count)) : 1.0;
+    qm.ssim = computeSsim(reference, test, width, height, channels, peak);
     return qm;
 }
 

@@ -4,7 +4,9 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace cyntc {
@@ -70,6 +72,17 @@ void resolveEncodeConfigDefaults(EncodeConfig& cfg, uint32_t total_channels);
 // Load/save EncodeConfig from/to JSON file
 bool loadEncodeConfigJson(const std::filesystem::path& path, EncodeConfig& out_cfg, std::string& out_error);
 std::string toJsonString(const EncodeConfig& cfg);
+
+// String -> enum parsers shared by the JSON loader and the CLI (nullopt for an unknown value).
+std::optional<EncodeBackend> parseEncodeBackend(std::string_view s);
+std::optional<QualityPreset> parseQualityPreset(std::string_view s);
+std::optional<MlpProfile> parseMlpProfile(std::string_view s);
+std::optional<LatentFormat> parseLatentFormat(std::string_view s);
+std::optional<WeightFormat> parseWeightFormat(std::string_view s);
+std::optional<ActivationType> parseActivation(std::string_view s);
+std::optional<ColorSpace> parseColorSpace(std::string_view s);
+std::optional<DesktopFormat> parseDesktopFormat(std::string_view s);
+std::optional<ArmFormat> parseArmFormat(std::string_view s);
 
 std::string_view toString(EncodeBackend b) noexcept;
 std::string_view toString(QualityPreset p) noexcept;

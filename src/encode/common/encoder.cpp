@@ -13,6 +13,7 @@
 #include <cmath>
 #include <cstring>
 #include <iomanip>
+#include <new>
 #include <sstream>
 
 namespace cyntc {
@@ -180,80 +181,135 @@ void packTrainedAsset(
     }
 }
 
-} // namespace detail
+namespace {
 
-bool isGpuEncoderAvailable(std::string* out_device_name) {
-#if CYNTC_HAS_VULKAN
-    return detail::probeGpuVulkanDevice(out_device_name);
-#else
-    if (out_device_name) *out_device_name = "Vulkan disabled at build time";
+bool fail(std::string& err, std::string msg) {
+    err = std::move(msg);
     return false;
-#endif
 }
 
-EncodeReport encodeTextures(
-    const EncodeConfig& raw_config,
-    const std::vector<FloatImage>& input_textures,
-    CntcAsset& out_asset) {
-    EncodeReport report{};
-    const auto t_start = std::chrono::steady_clock::now();
+constexpr uint64_t kMaxFlatFloats = UINT32_MAX; // trainer offsets are uint32
 
-    if (input_textures.empty()) {
-        report.error = "No input textures provided";
-        return report;
+} // namespace
+
+bool validateEncodeConfig(const EncodeConfig& cfg, std::string& err) {
+    if (static_cast<uint8_t>(cfg.backend) > static_cast<uint8_t>(EncodeBackend::Cpu) ||
+        static_cast<uint8_t>(cfg.preset) > static_cast<uint8_t>(QualityPreset::Compact) ||
+        static_cast<uint8_t>(cfg.profile) > static_cast<uint8_t>(MlpProfile::Custom) ||
+        static_cast<uint8_t>(cfg.latent_format) > static_cast<uint8_t>(LatentFormat::Float16) ||
+        static_cast<uint8_t>(cfg.weight_format) > static_cast<uint8_t>(WeightFormat::Float16) ||
+        static_cast<uint8_t>(cfg.activation) > static_cast<uint8_t>(ActivationType::LeakyReLU)) {
+        return fail(err, "EncodeConfig contains an unknown enum value");
     }
-
-    const uint32_t base_w = input_textures[0].width;
-    const uint32_t base_h = input_textures[0].height;
-    if (base_w == 0 || base_h == 0) {
-        report.error = "Input texture has zero width or height";
-        return report;
+    for (const uint32_t ch : {cfg.grid0_channels, cfg.grid1_channels}) {
+        if (ch < 4u || ch > 32u || (ch % 4u) != 0u) {
+            return fail(err, "grid0_channels / grid1_channels must be multiples of 4 in [4..32]");
+        }
     }
+    if (cfg.grid0_scale_log2 > kMaxGridScaleLog2 || cfg.grid1_scale_log2 > kMaxGridScaleLog2) {
+        return fail(err, "grid0_scale_log2 / grid1_scale_log2 must be in [0..12]");
+    }
+    if (cfg.pos_encoding_dims != 8u && cfg.pos_encoding_dims != 16u) {
+        return fail(err, "pos_encoding_dims must be 8 or 16");
+    }
+    const uint32_t in_dim = cfg.grid0_channels + cfg.grid1_channels + cfg.pos_encoding_dims;
+    if (in_dim > kMaxInDim || (in_dim % 16u) != 0u) {
+        return fail(err, "grid0_channels + grid1_channels + pos_encoding_dims must be a multiple of 16 in [16..48]");
+    }
+    if (cfg.max_mips > kMaxMips) {
+        return fail(err, "max_mips must be in [0..16]");
+    }
+    if (cfg.num_steps == 0u || cfg.batch_size == 0u || cfg.batch_size > (1u << 24)) {
+        return fail(err, "num_steps must be > 0 and batch_size in [1..16777216]");
+    }
+    if (!std::isfinite(cfg.lr_latent) || !std::isfinite(cfg.lr_mlp) || cfg.lr_latent <= 0.0f || cfg.lr_mlp <= 0.0f) {
+        return fail(err, "lr_latent and lr_mlp must be finite and > 0");
+    }
+    if (!(cfg.qat_start_fraction >= 0.0f && cfg.qat_start_fraction <= 1.0f)) {
+        return fail(err, "qat_start_fraction must be in [0..1]");
+    }
+    for (const auto& t : cfg.textures) {
+        if (static_cast<uint8_t>(t.color_space) > static_cast<uint8_t>(ColorSpace::HDR_Log) ||
+            static_cast<uint8_t>(t.desktop_format) > static_cast<uint8_t>(DesktopFormat::BC7) ||
+            static_cast<uint8_t>(t.arm_format) > static_cast<uint8_t>(ArmFormat::ASTC_6x6)) {
+            return fail(err, "Texture spec '" + t.name + "' has an unknown color space or block format");
+        }
+        if (!std::isfinite(t.loss_weight) || t.loss_weight < 0.0f) {
+            return fail(err, "Texture spec '" + t.name + "' has an invalid loss_weight");
+        }
+    }
+    return true;
+}
 
+bool appendMaterial(
+    const EncodeConfig& cfg,
+    const std::vector<FloatImage>& textures,
+    uint32_t max_mips,
+    PreparedTrainingData& prep,
+    std::vector<CntcTextureDesc>& out_descs,
+    std::string& err) {
+    if (textures.empty()) {
+        return fail(err, "No input textures provided");
+    }
+    const uint32_t w = textures[0].width;
+    const uint32_t h = textures[0].height;
+    if (w == 0 || h == 0 || w > kMaxTextureDim || h > kMaxTextureDim) {
+        return fail(err, "Input texture dimensions must be in [1..65536]");
+    }
     uint32_t total_channels = 0;
-    for (const auto& img : input_textures) {
-        if (img.width != base_w || img.height != base_h) {
-            report.error = "All input textures in a .cntc pack must have identical dimensions";
-            return report;
+    for (const auto& img : textures) {
+        if (img.width != w || img.height != h) {
+            return fail(err, "All input textures in a .cntc pack must have identical dimensions");
+        }
+        if (img.channels == 0 || img.channels > 4) {
+            return fail(err, "Each input texture must have 1..4 channels");
+        }
+        if (img.pixels.size() != static_cast<size_t>(w) * h * img.channels) {
+            return fail(err, "Input texture pixel buffer size does not match width x height x channels");
+        }
+        for (const float v : img.pixels) {
+            if (!std::isfinite(v)) {
+                return fail(err, "Input texture contains NaN or infinite values");
+            }
         }
         total_channels += img.channels;
     }
     if (total_channels == 0 || total_channels > kMaxChannels) {
-        report.error = "Total channel count must be in [1..16]";
-        return report;
+        return fail(err, "Total channel count must be in [1..16]");
+    }
+    if (prep.num_channels != total_channels) {
+        return fail(err, "Material channel count does not match the pack's channel count");
     }
 
-    EncodeConfig cfg = raw_config;
-    resolveEncodeConfigDefaults(cfg, total_channels);
-
-    // Choose backend
-    EncodeBackend chosen = cfg.backend;
-    std::string gpu_name;
-    if (chosen == EncodeBackend::Auto) {
-        chosen = isGpuEncoderAvailable(&gpu_name) ? EncodeBackend::Gpu : EncodeBackend::Cpu;
-    } else if (chosen == EncodeBackend::Gpu && !isGpuEncoderAvailable(&gpu_name)) {
-        report.error = "GPU backend requested, but no Vulkan 1.3 compute device is available";
-        return report;
+    // Reserve this material's mip levels in the flat target buffer (normalized, interleaved).
+    const uint32_t first_mip = static_cast<uint32_t>(prep.mips.size());
+    const uint32_t n_mips = mipChainLength(w, h, max_mips);
+    if (first_mip + n_mips > kMaxMips) {
+        return fail(err, "Too many mip levels / cluster materials (at most 16 in total)");
     }
-    cfg.backend = chosen;
+    uint64_t cursor = prep.target_pixels.size();
+    {
+        uint32_t mw = w, mh = h;
+        for (uint32_t m = 0; m < n_mips; ++m) {
+            TrainerMipData tm{};
+            tm.width = mw;
+            tm.height = mh;
+            tm.target_float_offset = static_cast<uint32_t>(cursor);
+            cursor += static_cast<uint64_t>(mw) * mh * total_channels;
+            if (cursor > kMaxFlatFloats) {
+                return fail(err, "Texture too large: training targets exceed 2^32 floats");
+            }
+            prep.mips.push_back(tm);
+            mw = std::max(1u, mw >> 1);
+            mh = std::max(1u, mh >> 1);
+        }
+    }
+    prep.target_pixels.resize(static_cast<size_t>(cursor));
 
-    // Build combined multi-channel base image and compute per-texture normalization ranges
-    FloatImage combined_base{};
-    combined_base.width = base_w;
-    combined_base.height = base_h;
-    combined_base.channels = total_channels;
-    combined_base.pixels.resize(static_cast<size_t>(base_w) * base_h * total_channels, 0.0f);
-
-    detail::PreparedTrainingData prep{};
-    prep.config = cfg;
-    prep.width = base_w;
-    prep.height = base_h;
-    prep.num_channels = total_channels;
-    prep.channel_weights.assign(total_channels, 1.0f);
-
+    out_descs.clear();
     uint32_t ch_cursor = 0;
-    for (size_t ti = 0; ti < input_textures.size(); ++ti) {
-        const auto& img = input_textures[ti];
+    for (size_t ti = 0; ti < textures.size(); ++ti) {
+        const auto& img = textures[ti];
         InputTextureSpec spec{};
         if (ti < cfg.textures.size()) {
             spec = cfg.textures[ti];
@@ -261,6 +317,7 @@ EncodeReport encodeTextures(
             spec.name = "tex" + std::to_string(ti);
             spec.channel_count = img.channels;
         }
+        const bool hdr = (spec.color_space == ColorSpace::HDR_Log);
 
         CntcTextureDesc td{};
         std::strncpy(td.name, spec.name.c_str(), sizeof(td.name) - 1);
@@ -270,11 +327,13 @@ EncodeReport encodeTextures(
         td.desktop_format = static_cast<uint8_t>(spec.desktop_format);
         td.arm_format = static_cast<uint8_t>(spec.arm_format);
 
-        // Compute per-channel min/max in training domain (for HDR_Log or general ranges)
-        const size_t num_px = static_cast<size_t>(base_w) * base_h;
+        // Per-channel normalization: HDR channels are trained on log2(1 + v) mapped to [0, 1];
+        // decoders return channel * scale + bias, then logToHdr() for HDR_Log textures.
+        const size_t num_px = static_cast<size_t>(w) * h;
+        float inv_scale[4]{1.0f, 1.0f, 1.0f, 1.0f};
         for (uint32_t lc = 0; lc < img.channels; ++lc) {
             float cmin = 0.0f, cmax = 1.0f;
-            if (spec.color_space == ColorSpace::HDR_Log) {
+            if (hdr) {
                 cmin = 1e30f;
                 cmax = -1e30f;
                 for (size_t p = 0; p < num_px; ++p) {
@@ -286,78 +345,72 @@ EncodeReport encodeTextures(
             }
             td.channel_scale[lc] = cmax - cmin;
             td.channel_bias[lc] = cmin;
-
-            const float inv_scale = 1.0f / td.channel_scale[lc];
-            for (size_t p = 0; p < num_px; ++p) {
-                float v = img.pixels[p * img.channels + lc];
-                if (spec.color_space == ColorSpace::HDR_Log) {
-                    v = hdrToLog(v);
-                }
-                combined_base.pixels[p * total_channels + ch_cursor + lc] = (v - cmin) * inv_scale;
-            }
+            inv_scale[lc] = 1.0f / td.channel_scale[lc];
             prep.channel_weights[ch_cursor + lc] = spec.loss_weight;
         }
 
-        prep.texture_descs.push_back(td);
+        // Colour-space aware mip chain of this texture alone (linear HDR is box-filtered before the
+        // log mapping), written straight into the combined normalized targets.
+        FloatImage level{};
+        const FloatImage* cur = &img;
+        for (uint32_t m = 0; m < n_mips; ++m) {
+            if (m > 0) {
+                level = downsampleMip(*cur, spec.color_space);
+                cur = &level;
+            }
+            const auto& tm = prep.mips[first_mip + m];
+            float* dst = prep.target_pixels.data() + tm.target_float_offset;
+            const size_t px = static_cast<size_t>(tm.width) * tm.height;
+            for (size_t p = 0; p < px; ++p) {
+                for (uint32_t lc = 0; lc < img.channels; ++lc) {
+                    float v = cur->pixels[p * img.channels + lc];
+                    if (hdr) v = hdrToLog(v);
+                    dst[p * total_channels + ch_cursor + lc] = (v - td.channel_bias[lc]) * inv_scale[lc];
+                }
+            }
+        }
+        out_descs.push_back(td);
         ch_cursor += img.channels;
     }
+    return true;
+}
 
-    // Generate mip chain
-    const uint32_t req_mips = cfg.generate_mipmaps ? cfg.max_mips : 1u;
-    const auto mip_chain = generateMipChain(combined_base, req_mips);
-    prep.num_mips = static_cast<uint32_t>(mip_chain.size());
-    prep.mips.resize(prep.num_mips);
-
-    uint32_t target_cursor = 0;
-    uint32_t latent_cursor = 0;
-    for (uint32_t m = 0; m < prep.num_mips; ++m) {
-        const auto& mi_img = mip_chain[m];
-        auto& tm = prep.mips[m];
-        tm.width = mi_img.width;
-        tm.height = mi_img.height;
-        tm.target_float_offset = target_cursor;
-        target_cursor += static_cast<uint32_t>(mi_img.pixels.size());
-
-        tm.g0_width = std::max(2u, (mi_img.width + (1u << cfg.grid0_scale_log2) - 1u) >> cfg.grid0_scale_log2);
-        tm.g0_height = std::max(2u, (mi_img.height + (1u << cfg.grid0_scale_log2) - 1u) >> cfg.grid0_scale_log2);
-        tm.g0_float_offset = latent_cursor;
-        latent_cursor += tm.g0_width * tm.g0_height * cfg.grid0_channels;
-
-        tm.g1_width = std::max(2u, (mi_img.width + (1u << cfg.grid1_scale_log2) - 1u) >> cfg.grid1_scale_log2);
-        tm.g1_height = std::max(2u, (mi_img.height + (1u << cfg.grid1_scale_log2) - 1u) >> cfg.grid1_scale_log2);
-        tm.g1_float_offset = latent_cursor;
-        latent_cursor += tm.g1_width * tm.g1_height * cfg.grid1_channels;
+bool finalizePreparedData(PreparedTrainingData& prep, std::string& err) {
+    const auto& cfg = prep.config;
+    prep.num_mips = static_cast<uint32_t>(prep.mips.size());
+    uint64_t latent_cursor = 0;
+    for (auto& tm : prep.mips) {
+        const uint32_t s0 = cfg.grid0_scale_log2;
+        const uint32_t s1 = cfg.grid1_scale_log2;
+        tm.g0_width = std::max(2u, static_cast<uint32_t>((static_cast<uint64_t>(tm.width) + (1ull << s0) - 1u) >> s0));
+        tm.g0_height = std::max(2u, static_cast<uint32_t>((static_cast<uint64_t>(tm.height) + (1ull << s0) - 1u) >> s0));
+        tm.g1_width = std::max(2u, static_cast<uint32_t>((static_cast<uint64_t>(tm.width) + (1ull << s1) - 1u) >> s1));
+        tm.g1_height = std::max(2u, static_cast<uint32_t>((static_cast<uint64_t>(tm.height) + (1ull << s1) - 1u) >> s1));
+        const uint64_t g0 = static_cast<uint64_t>(tm.g0_width) * tm.g0_height * cfg.grid0_channels;
+        const uint64_t g1 = static_cast<uint64_t>(tm.g1_width) * tm.g1_height * cfg.grid1_channels;
+        tm.g0_float_offset = static_cast<uint32_t>(latent_cursor);
+        latent_cursor += g0;
+        tm.g1_float_offset = static_cast<uint32_t>(std::min<uint64_t>(latent_cursor, kMaxFlatFloats));
+        latent_cursor += g1;
+        // Packed grids store their byte size in uint32 (2 bytes per FP16 latent).
+        if (latent_cursor > kMaxFlatFloats / 2u) {
+            return fail(err, "Latent grids too large: lower the grid resolution (increase grid*_scale_log2)");
+        }
     }
-    prep.total_latent_floats = latent_cursor;
-    prep.target_pixels.reserve(target_cursor);
-    for (const auto& mi_img : mip_chain) {
-        prep.target_pixels.insert(prep.target_pixels.end(), mi_img.pixels.begin(), mi_img.pixels.end());
-    }
+    prep.total_latent_floats = static_cast<uint32_t>(latent_cursor);
 
-    // Configure MLP layer dimensions (all multiples of 16 for DP4a & CoopMat)
+    // MLP layer dimensions (all multiples of 16 for DP4a & CoopMat)
     const uint32_t in_dim = cfg.grid0_channels + cfg.grid1_channels + cfg.pos_encoding_dims;
     switch (cfg.profile) {
-        case MlpProfile::Tiny32:
-            prep.num_layers = 3;
-            prep.layer_dims = {in_dim, 32, 32, 16, 0};
-            break;
-        case MlpProfile::Standard48:
-            prep.num_layers = 3;
-            prep.layer_dims = {in_dim, 48, 48, 16, 0};
-            break;
-        case MlpProfile::Deep64:
-            prep.num_layers = 4;
-            prep.layer_dims = {in_dim, 64, 64, 64, 16};
-            break;
+        case MlpProfile::Tiny32:     prep.num_layers = 3; prep.layer_dims = {in_dim, 32, 32, 16, 0}; break;
+        case MlpProfile::Standard48: prep.num_layers = 3; prep.layer_dims = {in_dim, 48, 48, 16, 0}; break;
+        case MlpProfile::Deep64:     prep.num_layers = 4; prep.layer_dims = {in_dim, 64, 64, 64, 16}; break;
         case MlpProfile::Standard64:
-        default:
-            prep.num_layers = 3;
-            prep.layer_dims = {in_dim, 64, 64, 16, 0};
-            break;
+        case MlpProfile::Custom:
+        default:                     prep.num_layers = 3; prep.layer_dims = {in_dim, 64, 64, 16, 0}; break;
     }
-
     uint32_t mlp_cursor = 0;
-    prep.layers.resize(prep.num_layers);
+    prep.layers.assign(prep.num_layers, {});
     for (uint32_t l = 0; l < prep.num_layers; ++l) {
         auto& ld = prep.layers[l];
         ld.in_dim = prep.layer_dims[l];
@@ -368,92 +421,184 @@ EncodeReport encodeTextures(
         mlp_cursor += ld.out_dim;
     }
     prep.total_mlp_floats = mlp_cursor;
+    return true;
+}
 
-    // Dispatch to chosen backend
-    detail::TrainedParams trained{};
-    if (chosen == EncodeBackend::Gpu) {
-#if CYNTC_HAS_VULKAN
-        trained = detail::trainOnGpuVulkan(prep);
-#else
-        trained.error = "Vulkan GPU backend not compiled in";
-#endif
-    } else {
-        trained = detail::trainOnCpu(prep);
+void appendBc7HintsCpu(
+    const PreparedTrainingData& prep,
+    const std::vector<CntcTextureDesc>& descs,
+    uint32_t mip_begin,
+    uint32_t mip_end,
+    Bc7HintsTable& table) {
+    for (size_t ti = 0; ti < descs.size(); ++ti) {
+        const auto& td = descs[ti];
+        if (static_cast<DesktopFormat>(td.desktop_format) != DesktopFormat::BC7) continue;
+        for (uint32_t m = mip_begin; m < mip_end; ++m) {
+            const auto& mi = prep.mips[m];
+            const auto hints = computeBc7HintsCpu(
+                prep.target_pixels.data() + mi.target_float_offset,
+                mi.width, mi.height, prep.num_channels, td.first_channel, td.channel_count);
+            const uint32_t off = alignUp(static_cast<uint32_t>(table.payload.size()), kSectionAlign);
+            table.payload.resize(off + hints.size(), 0u);
+            std::memcpy(table.payload.data() + off, hints.data(), hints.size());
+            table.entries.push_back({static_cast<uint16_t>(ti), static_cast<uint16_t>(m - mip_begin),
+                                     (mi.width + 3u) / 4u, (mi.height + 3u) / 4u, off});
+        }
     }
+}
 
-    if (!trained.ok) {
-        report.error = trained.error;
+TrainedParams trainPrepared(const PreparedTrainingData& prep) {
+    if (prep.config.backend == EncodeBackend::Gpu) {
+#if CYNTC_HAS_VULKAN
+        return trainOnGpuVulkan(prep);
+#else
+        TrainedParams t{};
+        t.error = "Vulkan GPU backend not compiled in";
+        return t;
+#endif
+    }
+    return trainOnCpu(prep);
+}
+
+bool chooseBackend(EncodeConfig& cfg, std::string& err) {
+    if (cfg.backend == EncodeBackend::Auto) {
+        cfg.backend = isGpuEncoderAvailable(nullptr) ? EncodeBackend::Gpu : EncodeBackend::Cpu;
+    } else if (cfg.backend == EncodeBackend::Gpu && !isGpuEncoderAvailable(nullptr)) {
+        return fail(err, "GPU backend requested, but no Vulkan 1.3 compute device is available");
+    }
+    return true;
+}
+
+void fillSizeReport(EncodeReport& r, const CntcAsset& asset, size_t bytes) {
+    r.cntc_size_bytes = bytes;
+    r.effective_bpp = (static_cast<double>(bytes) * 8.0) / (static_cast<double>(asset.header.width) * asset.header.height);
+    r.equivalent_desktop_bpp = asset.equivalentDesktopBpp();
+    r.equivalent_arm_bpp = asset.equivalentArmBpp();
+    r.ratio_vs_desktop = (r.effective_bpp > 0.0) ? (r.equivalent_desktop_bpp / r.effective_bpp) : 0.0;
+    r.ratio_vs_arm = (r.effective_bpp > 0.0) ? (r.equivalent_arm_bpp / r.effective_bpp) : 0.0;
+}
+
+void fillQualityReport(EncodeReport& r, const CntcAsset& asset, const float* normalized_reference) {
+    // Normalized (training-domain) comparison: decoders skip the per-channel denormalization.
+    const auto dec_fp32 = decodeMipCpu(asset, 0, CpuDecodePrecision::Float32, false);
+    const auto dec_dp4a = decodeMipCpu(asset, 0, CpuDecodePrecision::Int8Dp4a, false);
+    const uint32_t w = asset.header.width, h = asset.header.height, c = asset.header.num_channels;
+    r.mip0_metrics_fp32 = computeQualityMetrics(normalized_reference, dec_fp32.data(), w, h, c, 1.0);
+    r.mip0_metrics_dp4a = computeQualityMetrics(normalized_reference, dec_dp4a.data(), w, h, c, 1.0);
+}
+
+} // namespace detail
+
+bool isGpuEncoderAvailable(std::string* out_device_name) {
+#if CYNTC_HAS_VULKAN
+    return detail::probeGpuVulkanDevice(out_device_name);
+#else
+    if (out_device_name) *out_device_name = "Vulkan disabled at build time";
+    return false;
+#endif
+}
+
+namespace {
+
+EncodeReport encodeTexturesImpl(
+    const EncodeConfig& raw_config,
+    const std::vector<FloatImage>& input_textures,
+    CntcAsset& out_asset,
+    std::vector<uint8_t>& serialized) {
+    EncodeReport report{};
+    const auto t_start = std::chrono::steady_clock::now();
+
+    if (input_textures.empty()) {
+        report.error = "No input textures provided";
+        return report;
+    }
+    uint32_t total_channels = 0;
+    for (const auto& img : input_textures) total_channels += img.channels;
+    if (total_channels == 0 || total_channels > kMaxChannels) {
+        report.error = "Total channel count must be in [1..16]";
         return report;
     }
 
-    detail::packTrainedAsset(prep, trained, out_asset);
+    EncodeConfig cfg = raw_config;
+    resolveEncodeConfigDefaults(cfg, total_channels);
+    if (!detail::validateEncodeConfig(cfg, report.error) || !detail::chooseBackend(cfg, report.error)) {
+        return report;
+    }
 
-    // Optional BCH7 build-time acceleration chunk (computed on GPU or CPU matching selected backend)
-    if (cfg.generate_bc7_hints) {
-        Bc7HintsTable hints_table{};
-        bool gpu_hints_ok = false;
-#if CYNTC_HAS_VULKAN
-        if (chosen == EncodeBackend::Gpu) {
-            gpu_hints_ok = detail::computeBc7HintsGpuVulkan(prep, hints_table);
+    try {
+        detail::PreparedTrainingData prep{};
+        prep.config = cfg;
+        prep.width = input_textures[0].width;
+        prep.height = input_textures[0].height;
+        prep.num_channels = total_channels;
+        prep.channel_weights.assign(total_channels, 1.0f);
+        const uint32_t req_mips = cfg.generate_mipmaps ? cfg.max_mips : 1u;
+        if (!detail::appendMaterial(cfg, input_textures, req_mips, prep, prep.texture_descs, report.error) ||
+            !detail::finalizePreparedData(prep, report.error)) {
+            return report;
         }
+
+        detail::TrainedParams trained = detail::trainPrepared(prep);
+        if (!trained.ok) {
+            report.error = trained.error;
+            return report;
+        }
+        detail::packTrainedAsset(prep, trained, out_asset);
+        trained.latent_params = {};
+        trained.mlp_params = {};
+
+        // Optional BCH7 build-time acceleration chunk (GPU when training ran there, else CPU).
+        if (cfg.generate_bc7_hints) {
+            Bc7HintsTable hints_table{};
+            bool gpu_hints_ok = false;
+#if CYNTC_HAS_VULKAN
+            if (cfg.backend == EncodeBackend::Gpu) {
+                gpu_hints_ok = detail::computeBc7HintsGpuVulkan(prep, hints_table);
+            }
 #endif
-        if (!gpu_hints_ok) {
-            for (size_t ti = 0; ti < prep.texture_descs.size(); ++ti) {
-                const auto& td = prep.texture_descs[ti];
-                if (static_cast<DesktopFormat>(td.desktop_format) != DesktopFormat::BC7) continue;
-                for (uint32_t m = 0; m < prep.num_mips; ++m) {
-                    const auto& mi = prep.mips[m];
-                    const auto h = computeBc7HintsCpu(
-                        prep.target_pixels.data() + mi.target_float_offset,
-                        mi.width, mi.height, prep.num_channels, td.first_channel, td.channel_count);
-                    const uint32_t off = alignUp(static_cast<uint32_t>(hints_table.payload.size()), kSectionAlign);
-                    hints_table.payload.resize(off + h.size(), 0u);
-                    std::memcpy(hints_table.payload.data() + off, h.data(), h.size());
-                    hints_table.entries.push_back({
-                        static_cast<uint16_t>(ti), static_cast<uint16_t>(m),
-                        (mi.width + 3u) / 4u, (mi.height + 3u) / 4u, off
-                    });
-                }
+            if (!gpu_hints_ok) {
+                hints_table = {}; // drop whatever a failed GPU attempt left behind
+                detail::appendBc7HintsCpu(prep, prep.texture_descs, 0, prep.num_mips, hints_table);
+            }
+            if (!hints_table.entries.empty()) {
+                attachBc7HintsChunk(out_asset, hints_table);
             }
         }
-        if (!hints_table.entries.empty()) {
-            attachBc7HintsChunk(out_asset, hints_table);
-        }
-    }
 
-    std::vector<uint8_t> serialized;
-    if (auto sres = serializeAsset(out_asset, serialized); !sres) {
-        report.error = sres.error;
+        if (auto sres = serializeAsset(out_asset, serialized); !sres) {
+            report.error = sres.error;
+            return report;
+        }
+
+        report.ok = true;
+        report.backend_used = cfg.backend;
+        report.device_name = trained.device_name;
+        report.width = prep.width;
+        report.height = prep.height;
+        report.num_channels = total_channels;
+        report.num_mips = prep.num_mips;
+        report.steps_executed = cfg.num_steps;
+        report.final_loss = trained.final_loss;
+        detail::fillSizeReport(report, out_asset, serialized.size());
+        detail::fillQualityReport(report, out_asset, prep.target_pixels.data());
+    } catch (const std::bad_alloc&) {
+        report = {};
+        report.error = "Out of memory while encoding";
         return report;
     }
-
     const auto t_end = std::chrono::steady_clock::now();
-    report.ok = true;
-    report.backend_used = chosen;
-    report.device_name = trained.device_name;
-    report.width = base_w;
-    report.height = base_h;
-    report.num_channels = total_channels;
-    report.num_mips = prep.num_mips;
-    report.steps_executed = cfg.num_steps;
     report.encode_time_ms = std::chrono::duration<double, std::milli>(t_end - t_start).count();
-    report.final_loss = trained.final_loss;
-    report.cntc_size_bytes = serialized.size();
-    report.effective_bpp = (static_cast<double>(serialized.size()) * 8.0) / (static_cast<double>(base_w) * base_h);
-    report.equivalent_desktop_bpp = out_asset.equivalentDesktopBpp();
-    report.equivalent_arm_bpp = out_asset.equivalentArmBpp();
-    report.ratio_vs_desktop = (report.effective_bpp > 0.0) ? (report.equivalent_desktop_bpp / report.effective_bpp) : 0.0;
-    report.ratio_vs_arm = (report.effective_bpp > 0.0) ? (report.equivalent_arm_bpp / report.effective_bpp) : 0.0;
-
-    // Evaluate reconstructed mip 0 against normalized reference in both FP32 and DP4a INT8 modes
-    const auto decoded_fp32 = decodeMipCpu(out_asset, 0, CpuDecodePrecision::Float32, false);
-    const auto decoded_dp4a = decodeMipCpu(out_asset, 0, CpuDecodePrecision::Int8Dp4a, false);
-    report.mip0_metrics_fp32 = computeQualityMetrics(
-        mip_chain[0].pixels.data(), decoded_fp32.data(), base_w, base_h, total_channels, 1.0);
-    report.mip0_metrics_dp4a = computeQualityMetrics(
-        mip_chain[0].pixels.data(), decoded_dp4a.data(), base_w, base_h, total_channels, 1.0);
-
     return report;
+}
+
+} // namespace
+
+EncodeReport encodeTextures(
+    const EncodeConfig& config,
+    const std::vector<FloatImage>& input_textures,
+    CntcAsset& out_asset) {
+    std::vector<uint8_t> serialized;
+    return encodeTexturesImpl(config, input_textures, out_asset, serialized);
 }
 
 EncodeReport encodeFromFiles(
@@ -478,9 +623,10 @@ EncodeReport encodeFromFiles(
         images.push_back(std::move(img));
     }
 
-    report = encodeTextures(config, images, out_asset);
+    std::vector<uint8_t> serialized;
+    report = encodeTexturesImpl(config, images, out_asset, serialized);
     if (report.ok && !output_cntc_path.empty()) {
-        if (auto io = saveAssetToFile(out_asset, output_cntc_path); !io) {
+        if (auto io = writeFileBytes(output_cntc_path, serialized.data(), serialized.size()); !io) {
             report.ok = false;
             report.error = io.error;
         }

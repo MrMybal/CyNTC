@@ -30,6 +30,9 @@ __pycache__/
 .CyDocBuild/internal/
 .CyDocBuild/.npm-cache/
 
+# Local migration notes
+/rapport-cynnl-0.3.fr.md
+
 # Documentation images belong to the published manual
 !Documentation/DocData/assets/**/*.png
 !.CyDocBuild/assets/**/*.png

@@ -1,4 +1,5 @@
 #include <doctest/doctest.h>
+#include <cyntc/core/bc7_hints.hpp>
 #include <cyntc/core/container.hpp>
 #include <cyntc/core/format.hpp>
 
@@ -73,9 +74,17 @@ TEST_CASE("CNTC container binary round-trip, alignment, shared MLP bank, and CRC
 
     asset.mlp_headers = {mlp0, mlp7};
     asset.mlp_payload.resize(lay0.total_size * 2, 0x11u);
+    // Each MLP data block starts with its layer table (validateAsset bounds-checks it)
+    for (const uint32_t base : {0u, lay0.total_size}) {
+        std::memcpy(asset.mlp_payload.data() + base, lay0.layers.data(), sizeof(lay0.layers));
+    }
 
-    // Optional chunk test (simulating future BCH7 chunk)
-    asset.extra_chunks.push_back({cyntc::kChunkBch7, 0, {1, 2, 3, 4, 5, 6, 7, 8}});
+    // Optional chunks: a real BCH7 table (texture 0, mip 0 = 16 x 16 blocks) and an unknown chunk
+    cyntc::Bc7HintsTable hints{};
+    hints.entries.push_back({0, 0, 16, 16, 0});
+    hints.payload.assign(16 * 16, 0x05u);
+    cyntc::attachBc7HintsChunk(asset, hints);
+    asset.extra_chunks.push_back({cyntc::makeFourCC('T', 'E', 'S', 'T'), 0, {1, 2, 3, 4, 5, 6, 7, 8}});
 
     std::vector<uint8_t> bytes;
     const auto ser = cyntc::serializeAsset(asset, bytes);
@@ -93,8 +102,21 @@ TEST_CASE("CNTC container binary round-trip, alignment, shared MLP bank, and CRC
     CHECK(loaded.grid_header.mlp_id == 7);
     CHECK(loaded.findMlp(7) != nullptr);
     CHECK(loaded.mip_grids.size() == 2);
-    CHECK(loaded.extra_chunks.size() == 1);
+    CHECK(loaded.extra_chunks.size() == 2);
     CHECK(loaded.extra_chunks[0].fourcc == cyntc::kChunkBch7);
+    cyntc::Bc7HintsTable loaded_hints{};
+    REQUIRE(cyntc::extractBc7HintsChunk(loaded, loaded_hints));
+    CHECK(loaded_hints.entries.size() == 1);
+    CHECK(loaded_hints.payload[0] == 0x05u);
+
+    // Corrupt one latent byte -> payload CRC32 must fail
+    {
+        auto corrupt = bytes;
+        corrupt[static_cast<size_t>(loaded.header.chunk_table_offset) + loaded.header.num_chunks * sizeof(cyntc::CntcChunkEntry) + 40] ^= 0x01u;
+        cyntc::CntcAsset tmp{};
+        const auto res = cyntc::deserializeAsset(corrupt.data(), corrupt.size(), tmp);
+        CHECK_FALSE(res.ok);
+    }
 
     // Corrupt a byte in header -> CRC32 must fail
     bytes[20] ^= 0xFFu;
@@ -119,6 +141,6 @@ TEST_CASE("CNTC container binary round-trip, alignment, shared MLP bank, and CRC
     REQUIRE(cyntc::deserializeAsset(comp_bytes.data(), comp_bytes.size(), loaded_comp).ok);
     CHECK(loaded_comp.latent_data == asset.latent_data);
     CHECK(loaded_comp.mlp_payload == asset.mlp_payload);
-    CHECK(loaded_comp.extra_chunks.size() == 1);
+    CHECK(loaded_comp.extra_chunks.size() == 2);
     CHECK(loaded_comp.extra_chunks[0].data == asset.extra_chunks[0].data);
 }

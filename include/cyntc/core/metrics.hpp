@@ -14,6 +14,8 @@ struct QualityMetrics {
 };
 
 // Compute MSE, RMSE, PSNR (peak = 1.0 by default) and SSIM over interleaved [W * H * C] float images.
+// SSIM is the standard Wang et al. definition: 11x11 Gaussian window (sigma 1.5), K1 = 0.01, K2 = 0.03,
+// valid region only, averaged over all window positions and channels.
 QualityMetrics computeQualityMetrics(
     const float* reference,
     const float* test,

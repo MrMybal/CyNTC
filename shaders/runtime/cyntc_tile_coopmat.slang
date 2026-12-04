@@ -70,6 +70,9 @@ float logToHdr(float v) {
     return max(exp2(v) - 1.0, 0.0);
 }
 
+// Output not encoded by this dispatch (it belongs to the other block-size group of a mixed request)
+static const uint CYNTC_FMT_SKIP = 0xFFu;
+
 void storeOut2(uint outIdx, uint byteOff, uint2 val) {
     if (outIdx == 0u) gOutBlocks0.Store2(byteOff, val);
     else if (outIdx == 1u) gOutBlocks1.Store2(byteOff, val);
@@ -219,6 +222,9 @@ public void mainTileBcnCoopMat(
         uint fmt     = (od.packed_meta >> 24u) & 0xFFu;
         uint dstOffX = od.dst_block_xy & 0xFFFFu;
         uint dstOffY = (od.dst_block_xy >> 16u) & 0xFFFFu;
+        if (fmt == CYNTC_FMT_SKIP) {
+            return; // last step of the kernel: no barrier follows
+        }
 
         uint pxBase = bIdx * 16u;
         float4 blkPx[16];
@@ -344,7 +350,8 @@ public void mainTileAstc6x6CoopMat(
         uint curBlkX = baseBlkX + bSubX;
         uint curBlkY = baseBlkY + bSubY;
 
-        if (curBlkX < pc.tile_blocks_x && curBlkY < pc.tile_blocks_y) {
+        if (curBlkX < pc.tile_blocks_x && curBlkY < pc.tile_blocks_y &&
+            ((pc.outputs[outIdx].packed_meta >> 24u) & 0xFFu) != CYNTC_FMT_SKIP) {
             TileOutputDesc od = pc.outputs[outIdx];
             uint firstCh = od.packed_meta & 0xFFu;
             uint chCount = (od.packed_meta >> 8u) & 0xFFu;

@@ -5,7 +5,7 @@ CyNTC is licensed under [MIT](LICENSE). The following components retain their ow
 | Component | Selected version | License and scope |
 | --- | --- | --- |
 | nlohmann/json | 3.11.3 | [MIT](licenses/nlohmann-json.txt); encoder configuration and reports |
-| stb | Upstream `master` | [MIT or public domain](licenses/stb.txt); image I/O |
+| stb | Commit `6b5799b` | [MIT or public domain](licenses/stb.txt); image I/O |
 | TinyEXR | 1.0.9 | [BSD-3-Clause, including its embedded OpenEXR notice](licenses/tinyexr-openexr.txt); EXR I/O |
 | Vulkan-Headers | 1.4.309 | [Repository license inventory](licenses/vulkan-headers.txt); Apache-2.0/MIT per file; GPU headers |
 | volk | vulkan-sdk-1.4.309.0 | [MIT](licenses/volk.txt); optional Vulkan function loader |

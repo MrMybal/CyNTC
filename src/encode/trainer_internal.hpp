@@ -3,6 +3,7 @@
 #include <cyntc/core/bc7_hints.hpp>
 #include <cyntc/core/container.hpp>
 #include <cyntc/encode/config.hpp>
+#include <cyntc/encode/encoder.hpp>
 #include <cyntc/encode/image_io.hpp>
 
 #include <array>
@@ -71,6 +72,32 @@ void packTrainedAsset(
     const PreparedTrainingData& prep,
     const TrainedParams& trained,
     CntcAsset& out_asset);
+
+// Range checks of a resolved EncodeConfig (run before any buffer is sized from it).
+bool validateEncodeConfig(const EncodeConfig& cfg, std::string& err);
+
+// Validates one material's textures, fills its texture descriptors (per-channel normalization) and
+// appends its colour-space aware, normalized mip levels to prep.mips / prep.target_pixels.
+// prep.num_channels and prep.channel_weights must already be sized for the pack.
+bool appendMaterial(const EncodeConfig& cfg, const std::vector<FloatImage>& textures, uint32_t max_mips,
+                    PreparedTrainingData& prep, std::vector<CntcTextureDesc>& out_descs, std::string& err);
+
+// Latent grid layout (with overflow checks) and MLP layer layout for every entry of prep.mips.
+bool finalizePreparedData(PreparedTrainingData& prep, std::string& err);
+
+// CPU BC7 hints for prep.mips[mip_begin, mip_end) (entries numbered from 0).
+void appendBc7HintsCpu(const PreparedTrainingData& prep, const std::vector<CntcTextureDesc>& descs,
+                       uint32_t mip_begin, uint32_t mip_end, Bc7HintsTable& table);
+
+// Resolves EncodeBackend::Auto and checks a requested GPU backend is usable.
+bool chooseBackend(EncodeConfig& cfg, std::string& err);
+
+// Trains on prep.config.backend (Gpu or Cpu).
+TrainedParams trainPrepared(const PreparedTrainingData& prep);
+
+// Report helpers shared by the single-asset and cluster encoders.
+void fillSizeReport(EncodeReport& r, const CntcAsset& asset, size_t bytes);
+void fillQualityReport(EncodeReport& r, const CntcAsset& asset, const float* normalized_reference);
 
 // CPU C++20 multithreaded trainer
 TrainedParams trainOnCpu(const PreparedTrainingData& prep);

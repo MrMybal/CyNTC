@@ -20,6 +20,13 @@ struct ModeAPushConstants {
     uint pad2;
 };
 
+static const uint CYNTC_CS_HDR_LOG = 3u;
+
+// Inverse of hdrToLog (src/core/decoder_cpu.cpp logToHdr): max(exp2(v) - 1, 0)
+float cyntcLogToHdr(float v) {
+    return max(exp2(v) - 1.0, 0.0);
+}
+
 [[vk::push_constant]]
 ConstantBuffer<ModeAPushConstants> pc;
 
@@ -79,6 +86,8 @@ public void mainModeACoopVec(uint3 tid : SV_DispatchThreadID) {
         if (gAsset.apply_denorm != 0u) {
             CntcChannelNorm cn = gChannelNorms[c];
             v = v * cn.scale + cn.bias;
+            // HDR_Log channels: back to linear HDR like Modes B/C and the CPU reference decoder
+            if (cn.color_space == CYNTC_CS_HDR_LOG) v = cyntcLogToHdr(v);
         }
         gOutputBuf[baseOut + c] = v;
     }

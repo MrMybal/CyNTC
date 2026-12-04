@@ -6,6 +6,7 @@
 #include <filesystem>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace cyntc {
@@ -41,6 +42,15 @@ struct IoResult {
 
 // Serialize / deserialize .cntc containers (memory and disk)
 IoResult validateAsset(const CntcAsset& asset);
+
+// UTF-8 form of a path for messages (std::filesystem::path::string() throws or garbles on Windows
+// for characters outside the active code page).
+std::string pathToUtf8(const std::filesystem::path& path);
+std::filesystem::path pathFromUtf8(std::string_view utf8);
+
+// Reads/writes a whole file through std::filesystem::path (wide paths on Windows).
+IoResult readFileBytes(const std::filesystem::path& path, std::vector<uint8_t>& out_bytes);
+IoResult writeFileBytes(const std::filesystem::path& path, const void* data, size_t size);
 IoResult serializeAsset(const CntcAsset& asset, std::vector<uint8_t>& out_bytes);
 IoResult deserializeAsset(const uint8_t* data, size_t size, CntcAsset& out_asset);
 

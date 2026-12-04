@@ -5,6 +5,11 @@ on:
     branches: [ main, master ]
   pull_request:
 
+env:
+  # CyNNL is pinned to an exact commit (CyNNL 0.3.0, "Merge release/0.3") so every run builds
+  # against the same library; bump it deliberately together with cmake/ImportCyNNL.cmake.
+  CYNNL_REF: 48208809c274b5b555663325e891bd58ecf72580
+
 jobs:
   cpu-headless:
     name: CPU-only headless (${{ matrix.os }})
@@ -20,6 +25,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: MrMybal/CyNNL
+          ref: ${{ env.CYNNL_REF }}
           path: CyNNL
 
       - name: Set up MSVC
@@ -55,12 +61,13 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: MrMybal/CyNNL
+          ref: ${{ env.CYNNL_REF }}
           path: CyNNL
 
       - name: Install Ninja & Mesa Vulkan Lavapipe
         run: |
           sudo apt-get update
-          sudo apt-get install -y ninja-build libvulkan1 mesa-vulkan-drivers
+          sudo apt-get install -y ninja-build libvulkan1 mesa-vulkan-drivers vulkan-validationlayers
 
       - name: Configure (Vulkan + Slang auto-fetch)
         working-directory: CyNTC
@@ -77,7 +84,7 @@ jobs:
         working-directory: CyNTC
         run: cmake --build build-vk --parallel
 
-      - name: Run cyntc-tests-cpu & cyntc-tests-vulkan (Lavapipe)
+      - name: Run cyntc-tests-cpu & cyntc-tests-vulkan (Lavapipe + validation layers)
         working-directory: CyNTC
         run: |
           icd=$(find /usr/share/vulkan/icd.d -maxdepth 1 -name 'lvp_icd*.json' -print -quit)
@@ -86,5 +93,18 @@ jobs:
             exit 1
           fi
           echo "Using Mesa Lavapipe manifest: $icd"
+          # Every instance (tests, encoder, runtime) loads VK_LAYER_KHRONOS_validation; any
+          # validation error logged during the run fails the job.
+          vvl_log="$PWD/vvl.log"
+          rm -f "$vvl_log"
           VK_DRIVER_FILES="$icd" VK_ICD_FILENAMES="$icd" \
+          VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation \
+          VK_KHRONOS_VALIDATION_DEBUG_ACTION=VK_DBG_LAYER_ACTION_LOG_MSG \
+          VK_KHRONOS_VALIDATION_REPORT_FLAGS=error \
+          VK_KHRONOS_VALIDATION_LOG_FILENAME="$vvl_log" \
             ctest --test-dir build-vk --output-on-failure
+          if [ -s "$vvl_log" ] && grep -q "Validation Error" "$vvl_log"; then
+            echo "Vulkan validation errors:" >&2
+            grep -m 50 "Validation Error" "$vvl_log" >&2
+            exit 1
+          fi

@@ -1,5 +1,7 @@
 #include <cyntc/runtime/runtime.hpp>
 
+#include "runtime_internal.hpp"
+
 #include <cynnl/core/config.hpp>
 #include <cynnl/core/types.hpp>
 #include <cynnl/vk/shader_types.hpp>
@@ -10,7 +12,131 @@
 
 namespace cyntc::runtime {
 
+// =============================================================================================
+// Internal helpers (runtime_internal.hpp)
+// =============================================================================================
+namespace detail {
+
+std::string vkResultName(VkResult r) {
+    switch (r) {
+        case VK_SUCCESS: return "VK_SUCCESS";
+        case VK_NOT_READY: return "VK_NOT_READY";
+        case VK_TIMEOUT: return "VK_TIMEOUT";
+        case VK_INCOMPLETE: return "VK_INCOMPLETE";
+        case VK_ERROR_OUT_OF_HOST_MEMORY: return "VK_ERROR_OUT_OF_HOST_MEMORY";
+        case VK_ERROR_OUT_OF_DEVICE_MEMORY: return "VK_ERROR_OUT_OF_DEVICE_MEMORY";
+        case VK_ERROR_INITIALIZATION_FAILED: return "VK_ERROR_INITIALIZATION_FAILED";
+        case VK_ERROR_DEVICE_LOST: return "VK_ERROR_DEVICE_LOST";
+        case VK_ERROR_MEMORY_MAP_FAILED: return "VK_ERROR_MEMORY_MAP_FAILED";
+        case VK_ERROR_FEATURE_NOT_PRESENT: return "VK_ERROR_FEATURE_NOT_PRESENT";
+        case VK_ERROR_FORMAT_NOT_SUPPORTED: return "VK_ERROR_FORMAT_NOT_SUPPORTED";
+        case VK_ERROR_TOO_MANY_OBJECTS: return "VK_ERROR_TOO_MANY_OBJECTS";
+        case VK_ERROR_FRAGMENTED_POOL: return "VK_ERROR_FRAGMENTED_POOL";
+        case VK_ERROR_OUT_OF_POOL_MEMORY: return "VK_ERROR_OUT_OF_POOL_MEMORY";
+        case VK_ERROR_INVALID_SHADER_NV: return "VK_ERROR_INVALID_SHADER_NV";
+        default: return "VkResult " + std::to_string(static_cast<int>(r));
+    }
+}
+
+std::string vkFailMessage(const char* what, VkResult r) {
+    return std::string(what) + " failed (" + vkResultName(r) + ")";
+}
+
+std::string statusMessage(const char* what, const cynnl::Status& st) {
+    std::string msg = std::string(what) + ": " + st.message;
+    if (st.code == cynnl::StatusCode::DeviceError && st.vkResult != 0) {
+        msg += " [" + vkResultName(static_cast<VkResult>(st.vkResult)) + "]";
+    }
+    return msg;
+}
+
+bool SubmitCache::ensure(const cynnl::vk::VkContext& ctx, VkQueue queue, VkCommandPool pool, uint32_t ring_size,
+                         std::string* out_error) {
+    if (queue == VK_NULL_HANDLE || pool == VK_NULL_HANDLE) {
+        return fail(out_error, "A valid VkQueue and VkCommandPool are required");
+    }
+    if (sc_.valid() && queue_ == queue && pool_ == pool) {
+        return true;
+    }
+    sc_.destroy(); // waits for the previous queue/pool's submissions, frees its command buffers
+    cynnl::vk::SubmitContextDesc desc{};
+    desc.ringSize = std::max(1u, ring_size);
+    desc.commandPool = pool;
+    desc.poolAllowsCommandBufferReset = false; // unknown host pool flags: free + reallocate on reuse
+    auto res = cynnl::vk::SubmitContext::create(ctx, queue, desc);
+    if (!res.ok()) {
+        queue_ = VK_NULL_HANDLE;
+        pool_ = VK_NULL_HANDLE;
+        return fail(out_error, statusMessage("SubmitContext::create", res.status()));
+    }
+    sc_ = std::move(res.value());
+    queue_ = queue;
+    pool_ = pool;
+    return true;
+}
+
+bool SubmitCache::submitAndWait(const cynnl::vk::VkContext& ctx, VkQueue queue, VkCommandPool pool,
+                                const std::function<void(VkCommandBuffer)>& record, std::string* out_error,
+                                const char* what) {
+    if (!ensure(ctx, queue, pool, 2u, out_error)) return false;
+    auto ticket = sc_.submitAsync(record);
+    if (!ticket.ok()) {
+        return fail(out_error, statusMessage(what, ticket.status()));
+    }
+    if (auto st = sc_.wait(ticket.value()); !st.ok()) {
+        return fail(out_error, statusMessage(what, st));
+    }
+    return true;
+}
+
+void SubmitCache::reset() noexcept {
+    sc_.destroy();
+    queue_ = VK_NULL_HANDLE;
+    pool_ = VK_NULL_HANDLE;
+}
+
+bool TimestampPool::ensure(const VulkanRuntime& rt, uint32_t query_count, std::string* out_error) {
+    if (pool_ != VK_NULL_HANDLE && count_ >= query_count) return true;
+    destroy(rt);
+    VkQueryPoolCreateInfo qpci{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
+    qpci.queryType = VK_QUERY_TYPE_TIMESTAMP;
+    qpci.queryCount = query_count;
+    if (const VkResult r = rt.vk().vkCreateQueryPool(rt.device(), &qpci, nullptr, &pool_); r != VK_SUCCESS) {
+        pool_ = VK_NULL_HANDLE;
+        return fail(out_error, vkFailMessage("vkCreateQueryPool", r));
+    }
+    count_ = query_count;
+    return true;
+}
+
+bool TimestampPool::read(const VulkanRuntime& rt, uint32_t first, uint32_t count, uint64_t* out,
+                         std::string* out_error) const {
+    if (pool_ == VK_NULL_HANDLE || first + count > count_) {
+        return fail(out_error, "Timestamp query pool not initialized");
+    }
+    const VkResult r = rt.vk().vkGetQueryPoolResults(
+        rt.device(), pool_, first, count, sizeof(uint64_t) * count, out, sizeof(uint64_t),
+        VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT);
+    if (r != VK_SUCCESS) {
+        return fail(out_error, vkFailMessage("vkGetQueryPoolResults", r));
+    }
+    return true;
+}
+
+void TimestampPool::destroy(const VulkanRuntime& rt) noexcept {
+    if (pool_ != VK_NULL_HANDLE && rt.isInitialized()) {
+        rt.vk().vkDestroyQueryPool(rt.device(), pool_, nullptr);
+    }
+    pool_ = VK_NULL_HANDLE;
+    count_ = 0;
+}
+
+} // namespace detail
+
 namespace {
+
+using detail::fail;
+using detail::vkFailMessage;
 
 // Mirrors cyntc_types.slang CntcGpuAssetInfo (48 bytes)
 struct GpuAssetInfoUbo {
@@ -49,6 +175,141 @@ inline uint32_t toCynnlActivationId(uint32_t cyntc_act, bool is_last) noexcept {
     return (cyntc_act == static_cast<uint32_t>(ActivationType::LeakyReLU))
         ? static_cast<uint32_t>(cynnl::Activation::LeakyReLU)
         : static_cast<uint32_t>(cynnl::Activation::HardSwish);
+}
+
+template <typename T>
+T readUnaligned(const uint8_t* p) noexcept {
+    T v{};
+    std::memcpy(&v, p, sizeof(T));
+    return v;
+}
+
+bool isBcFormat(VkFormat f) noexcept {
+    return f >= VK_FORMAT_BC1_RGB_UNORM_BLOCK && f <= VK_FORMAT_BC7_SRGB_BLOCK;
+}
+
+bool isAstcLdrFormat(VkFormat f) noexcept {
+    return f >= VK_FORMAT_ASTC_4x4_UNORM_BLOCK && f <= VK_FORMAT_ASTC_12x12_SRGB_BLOCK;
+}
+
+// Scans a VkDeviceCreateInfo::pNext chain for VkPhysicalDeviceFeatures2 (core 1.0 features).
+const VkPhysicalDeviceFeatures* findCoreFeatures(const void* chain) noexcept {
+    for (auto* base = static_cast<const VkBaseInStructure*>(chain); base != nullptr; base = base->pNext) {
+        if (base->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2) {
+            return &reinterpret_cast<const VkPhysicalDeviceFeatures2*>(base)->features;
+        }
+    }
+    return nullptr;
+}
+
+// Bounds checks for everything uploadAsset() reads from the asset and everything the decode shaders
+// address through the uploaded buffers. Complements cyntc::validateAsset (which is called first).
+bool validateUploadBounds(const CntcAsset& a, std::string* err) {
+    const auto& h = a.header;
+    if (h.width > 65536u || h.height > 65536u) {
+        return fail(err, "Asset dimensions exceed 65536");
+    }
+    if (h.num_channels == 0 || h.num_channels > kMaxChannels || h.num_channels > kMaxOutDim) {
+        return fail(err, "Asset num_channels out of range");
+    }
+    if (a.textures.empty() || a.textures.size() > kMaxTextures) {
+        return fail(err, "Asset texture count out of range");
+    }
+    for (size_t i = 0; i < a.textures.size(); ++i) {
+        const auto& t = a.textures[i];
+        if (t.channel_count == 0 || t.channel_count > 4u ||
+            static_cast<uint32_t>(t.first_channel) + t.channel_count > h.num_channels) {
+            return fail(err, "Texture " + std::to_string(i) + ": channel slice out of range (1..4 channels inside num_channels)");
+        }
+        if (t.color_space > static_cast<uint8_t>(ColorSpace::HDR_Log) ||
+            t.desktop_format > static_cast<uint8_t>(DesktopFormat::BC7) ||
+            t.arm_format > static_cast<uint8_t>(ArmFormat::ASTC_6x6)) {
+            return fail(err, "Texture " + std::to_string(i) + ": invalid color space or format enum");
+        }
+    }
+    if (a.mip_grids.empty() || a.mip_grids.size() > kMaxMips) {
+        return fail(err, "Asset mip count out of range");
+    }
+    const auto& gh = a.grid_header;
+    if (gh.latent_format > static_cast<uint8_t>(LatentFormat::Float16)) {
+        return fail(err, "Invalid latent_format");
+    }
+    const uint64_t bpe = (gh.latent_format == static_cast<uint8_t>(LatentFormat::Float16)) ? 2u : 1u;
+    const uint64_t latent_size = a.latent_data.size();
+    for (size_t m = 0; m < a.mip_grids.size(); ++m) {
+        const auto& mg = a.mip_grids[m];
+        const struct { uint32_t w, h, off, size, ch; } grids[2] = {
+            {mg.g0_width, mg.g0_height, mg.g0_byte_offset, mg.g0_byte_size, gh.grid0_channels},
+            {mg.g1_width, mg.g1_height, mg.g1_byte_offset, mg.g1_byte_size, gh.grid1_channels},
+        };
+        for (const auto& g : grids) {
+            if (g.ch == 0u) continue;
+            const uint64_t need = static_cast<uint64_t>(g.w) * g.h * g.ch * bpe;
+            if (g.w == 0u || g.h == 0u || (g.off & 3u) != 0u || need > g.size ||
+                static_cast<uint64_t>(g.off) + g.size > latent_size) {
+                return fail(err, "Mip " + std::to_string(m) + ": latent grid dimensions/offset out of latent_data bounds");
+            }
+        }
+    }
+
+    const CntcMlpHeader* mlp = a.findMlp(gh.mlp_id);
+    if (!mlp) {
+        return fail(err, "grid_header.mlp_id does not reference an MLP");
+    }
+    if (mlp->num_layers == 0 || mlp->num_layers > kMaxLayers) {
+        return fail(err, "MLP num_layers out of range");
+    }
+    if (mlp->weight_format > static_cast<uint8_t>(WeightFormat::Float16) ||
+        mlp->activation > static_cast<uint8_t>(ActivationType::LeakyReLU)) {
+        return fail(err, "MLP weight_format / activation enum out of range");
+    }
+    for (uint32_t l = 0; l <= mlp->num_layers; ++l) {
+        const uint32_t d = mlp->layer_dims[l];
+        if (d == 0u || d > kMaxHiddenDim || (l == 0 && d > kMaxInDim)) {
+            return fail(err, "MLP layer_dims[" + std::to_string(l) + "] out of range");
+        }
+    }
+    if (mlp->layer_dims[mlp->num_layers] < h.num_channels) {
+        return fail(err, "MLP output dim smaller than num_channels");
+    }
+    const uint64_t data_off = mlp->data_offset;
+    const uint64_t data_size = mlp->data_size;
+    if (data_off + data_size > a.mlp_payload.size()) {
+        return fail(err, "MLP payload range exceeds mlp_payload");
+    }
+    if (static_cast<uint64_t>(mlp->num_layers) * sizeof(CntcLayerMeta) > data_size) {
+        return fail(err, "MLP payload too small for its layer table");
+    }
+    const uint64_t w_bpe = (mlp->weight_format == static_cast<uint8_t>(WeightFormat::Float16)) ? 2u : 1u;
+    for (uint32_t l = 0; l < mlp->num_layers; ++l) {
+        const auto meta = readUnaligned<CntcLayerMeta>(a.mlp_payload.data() + data_off + l * sizeof(CntcLayerMeta));
+        const uint64_t in = mlp->layer_dims[l];
+        const uint64_t out = mlp->layer_dims[l + 1];
+        if (static_cast<uint64_t>(meta.weights_offset) + in * out * w_bpe > data_size ||
+            static_cast<uint64_t>(meta.scales_offset) + out * sizeof(float) > data_size ||
+            static_cast<uint64_t>(meta.biases_offset) + out * sizeof(float) > data_size) {
+            return fail(err, "MLP layer " + std::to_string(l) + ": weights/scales/biases out of payload bounds");
+        }
+    }
+    return true;
+}
+
+bool validateHints(const CntcAsset& a, const Bc7HintsTable& t, std::string* err) {
+    for (const auto& e : t.entries) {
+        if (e.texture_index >= a.textures.size() || e.mip_level >= a.mip_grids.size()) {
+            return fail(err, "BCH7 hint entry references a missing texture or mip");
+        }
+        const uint32_t mw = std::max(1u, a.header.width >> e.mip_level);
+        const uint32_t mh = std::max(1u, a.header.height >> e.mip_level);
+        const uint32_t bx = (mw + 3u) / 4u;
+        const uint32_t by = (mh + 3u) / 4u;
+        if (e.blocks_x != bx || e.blocks_y != by ||
+            e.byte_offset > 0x7FFFFFFFu ||
+            static_cast<uint64_t>(e.byte_offset) + static_cast<uint64_t>(bx) * by > t.payload.size()) {
+            return fail(err, "BCH7 hint entry dimensions/offset out of payload bounds");
+        }
+    }
+    return true;
 }
 
 } // namespace
@@ -118,15 +379,34 @@ cynnl::Result<cynnl::vk::DeviceRequirements> queryRuntimeDeviceRequirements(
     return req;
 }
 
+// =============================================================================================
+// VulkanRuntime
+// =============================================================================================
+struct VulkanRuntime::Impl {
+    cynnl::vk::DeviceAllocator allocator;
+    detail::SubmitCache upload_submit;
+    GpuBuffer staging{}; // host-visible upload staging, grow-on-demand (kept when <= kKeepStagingBytes)
+    PFN_vkGetPhysicalDeviceFormatProperties get_format_props = nullptr;
+};
+
+namespace {
+constexpr VkDeviceSize kKeepStagingBytes = 16ull << 20;
+}
+
+VulkanRuntime::VulkanRuntime() = default;
+
 VulkanRuntime::~VulkanRuntime() {
     shutdown();
+}
+
+cynnl::vk::DeviceAllocator& VulkanRuntime::deviceAllocator() const noexcept {
+    return impl_->allocator;
 }
 
 bool VulkanRuntime::init(const RuntimeCreateInfo& info, std::string* out_error) {
     shutdown();
     if (info.device == VK_NULL_HANDLE || info.physical_device == VK_NULL_HANDLE || info.instance == VK_NULL_HANDLE) {
-        if (out_error) *out_error = "RuntimeCreateInfo requires non-null instance, physical_device, and device";
-        return false;
+        return fail(out_error, "RuntimeCreateInfo requires non-null instance, physical_device, and device");
     }
 
     cynnl::vk::ExternalVkContext ext{};
@@ -142,22 +422,32 @@ bool VulkanRuntime::init(const RuntimeCreateInfo& info, std::string* out_error) 
 
     auto ctx_res = cynnl::vk::VkContext::create(ext);
     if (!ctx_res.ok()) {
-        if (out_error) *out_error = ctx_res.status().message;
-        return false;
+        return fail(out_error, detail::statusMessage("cynnl::vk::VkContext::create", ctx_res.status()));
     }
     cynnl_ctx_.emplace(std::move(ctx_res.value()));
 
-    // Inherit full cross-vendor capability detection directly from CyNNL VkContext!
+    auto alloc_res = cynnl::vk::DeviceAllocator::create(*cynnl_ctx_);
+    if (!alloc_res.ok()) {
+        const std::string msg = detail::statusMessage("cynnl::vk::DeviceAllocator::create", alloc_res.status());
+        cynnl_ctx_.reset();
+        return fail(out_error, msg);
+    }
+    impl_ = std::make_unique<Impl>();
+    impl_->allocator = std::move(alloc_res.value());
+
+    // CyNNL capabilities are already "supported AND enabled" when enabled_feature_chain is given.
     const auto& hc = cynnl_ctx_->capabilities();
     caps_.device_name = hc.deviceName;
+    caps_.enabled_features_known = hc.enabledFeaturesKnown;
     caps_.timestamp_period_ns = hc.timestampPeriodNs;
     caps_.subgroup_size = hc.subgroupSize;
     caps_.min_subgroup_size = hc.minSubgroupSize;
     caps_.max_subgroup_size = hc.maxSubgroupSize;
     caps_.supports_fp16 = hc.supportsFp16;
-    caps_.supports_dp4a = hc.supportsDp4a;
+    caps_.supports_dp4a = info.enable_dp4a && hc.supportsDp4a;
     caps_.supports_float32_atomic_add = hc.supportsFloat32AtomicAdd;
-    caps_.supports_subgroup_size_control = info.enable_subgroup_size_control && hc.supportsSubgroupSizeControl;
+    caps_.supports_subgroup_size_control = info.enable_subgroup_size_control && hc.supportsSubgroupSizeControl &&
+                                           hc.supportsComputeFullSubgroups;
     caps_.coop_matrix_use_wave32_control =
         caps_.supports_subgroup_size_control && hc.minSubgroupSize <= 32u && hc.maxSubgroupSize >= 32u;
 
@@ -169,24 +459,51 @@ bool VulkanRuntime::init(const RuntimeCreateInfo& info, std::string* out_error) 
         info.enable_coop_matrix && hc.canUseCoopMat16x16x16 && hc.coopMatSupportsFp16Accum && wave32_guaranteed;
     caps_.supports_coop_vector = info.enable_coop_vector && hc.supportsCoopVec;
     caps_.supports_coop_vec_optimal_layout =
-        caps_.supports_coop_vector && info.enable_buffer_device_address && hc.coopVecSupportsOptimalLayout;
+        caps_.supports_coop_vector && info.enable_buffer_device_address && hc.supportsBufferDeviceAddress &&
+        hc.coopVecSupportsOptimalLayout;
 
-    // Query hardware ASTC sampling support (ARM64 Mali/Adreno/Apple)
+    // Texture compression features: supported AND enabled (chain) AND not opted out.
+    PFN_vkGetPhysicalDeviceFeatures pfn_feat = vkGetPhysicalDeviceFeatures;
     PFN_vkGetPhysicalDeviceFormatProperties pfn_fmt = vkGetPhysicalDeviceFormatProperties;
-    if (info.instance && info.get_instance_proc_addr) {
+    if (info.get_instance_proc_addr) {
+        pfn_feat = reinterpret_cast<PFN_vkGetPhysicalDeviceFeatures>(
+            info.get_instance_proc_addr(info.instance, "vkGetPhysicalDeviceFeatures"));
         pfn_fmt = reinterpret_cast<PFN_vkGetPhysicalDeviceFormatProperties>(
             info.get_instance_proc_addr(info.instance, "vkGetPhysicalDeviceFormatProperties"));
     }
-    if (pfn_fmt) {
+    impl_->get_format_props = pfn_fmt;
+    VkPhysicalDeviceFeatures supported{};
+    if (pfn_feat) {
+        pfn_feat(info.physical_device, &supported);
+    }
+    bool bc_enabled = true;
+    bool astc_enabled = true;
+    if (info.enabled_feature_chain != nullptr) {
+        // VkPhysicalDeviceFeatures2 in pNext is the only way to enable core features alongside a
+        // pNext feature chain; without it no core feature (BC/ASTC included) was enabled.
+        const VkPhysicalDeviceFeatures* enabled = findCoreFeatures(info.enabled_feature_chain);
+        bc_enabled = enabled && enabled->textureCompressionBC == VK_TRUE;
+        astc_enabled = enabled && enabled->textureCompressionASTC_LDR == VK_TRUE;
+    }
+    caps_.supports_bc_textures =
+        info.enable_texture_compression_bc && bc_enabled && supported.textureCompressionBC == VK_TRUE;
+    caps_.supports_astc_ldr_textures =
+        info.enable_texture_compression_astc_ldr && astc_enabled && supported.textureCompressionASTC_LDR == VK_TRUE;
+
+    if (caps_.supports_astc_ldr_textures && pfn_fmt) {
         VkFormatProperties fp{};
         pfn_fmt(info.physical_device, VK_FORMAT_ASTC_4x4_UNORM_BLOCK, &fp);
         caps_.supports_astc_hw = (fp.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT) != 0;
     }
-
     return true;
 }
 
 void VulkanRuntime::shutdown() {
+    if (impl_) {
+        impl_->upload_submit.reset();
+        destroyBuffer(impl_->staging);
+        impl_.reset(); // releases the allocator (blocks are freed once no sub-allocation remains)
+    }
     cynnl_ctx_.reset();
     caps_ = {};
 }
@@ -195,32 +512,33 @@ bool VulkanRuntime::createBuffer(
     VkDeviceSize size,
     VkBufferUsageFlags usage,
     VkMemoryPropertyFlags mem_flags,
-    GpuBuffer& out_buf) const {
-    if (!cynnl_ctx_) return false;
+    GpuBuffer& out_buf,
+    std::string* out_error) const {
+    out_buf = {};
+    if (!cynnl_ctx_) return fail(out_error, "VulkanRuntime not initialized");
     const auto& tbl = cynnl_ctx_->table();
     VkDevice dev = cynnl_ctx_->device();
 
-    out_buf = {};
     out_buf.size = std::max<VkDeviceSize>(size, 16);
     VkBufferCreateInfo bci{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
     bci.size = out_buf.size;
     bci.usage = usage;
     bci.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
-    if (tbl.vkCreateBuffer(dev, &bci, nullptr, &out_buf.buffer) != VK_SUCCESS) {
+    if (const VkResult r = tbl.vkCreateBuffer(dev, &bci, nullptr, &out_buf.buffer); r != VK_SUCCESS) {
         out_buf = {};
-        return false;
+        return fail(out_error, vkFailMessage("vkCreateBuffer", r));
     }
 
     VkMemoryRequirements req{};
     tbl.vkGetBufferMemoryRequirements(dev, out_buf.buffer, &req);
     auto idx_res = cynnl_ctx_->findMemoryType(req.memoryTypeBits, mem_flags);
-    if (!idx_res.ok()) {
-        idx_res = cynnl_ctx_->findMemoryType(req.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT);
+    if (!idx_res.ok() && (mem_flags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) == 0u) {
+        idx_res = cynnl_ctx_->findMemoryType(req.memoryTypeBits, 0u, mem_flags);
     }
     if (!idx_res.ok()) {
         tbl.vkDestroyBuffer(dev, out_buf.buffer, nullptr);
         out_buf = {};
-        return false;
+        return fail(out_error, "No Vulkan memory type matches the requested buffer properties");
     }
 
     const bool need_bda = (usage & VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT) != 0;
@@ -232,14 +550,14 @@ bool VulkanRuntime::createBuffer(
     mai.memoryTypeIndex = idx_res.value();
     if (need_bda) mai.pNext = &flags_info;
 
-    if (tbl.vkAllocateMemory(dev, &mai, nullptr, &out_buf.memory) != VK_SUCCESS) {
+    if (const VkResult r = tbl.vkAllocateMemory(dev, &mai, nullptr, &out_buf.memory); r != VK_SUCCESS) {
         tbl.vkDestroyBuffer(dev, out_buf.buffer, nullptr);
         out_buf = {};
-        return false;
+        return fail(out_error, vkFailMessage("vkAllocateMemory", r));
     }
-    if (tbl.vkBindBufferMemory(dev, out_buf.buffer, out_buf.memory, 0) != VK_SUCCESS) {
+    if (const VkResult r = tbl.vkBindBufferMemory(dev, out_buf.buffer, out_buf.memory, 0); r != VK_SUCCESS) {
         destroyBuffer(out_buf);
-        return false;
+        return fail(out_error, vkFailMessage("vkBindBufferMemory", r));
     }
     if (need_bda && tbl.vkGetBufferDeviceAddress != nullptr) {
         VkBufferDeviceAddressInfo bdai{VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO};
@@ -249,13 +567,103 @@ bool VulkanRuntime::createBuffer(
     return true;
 }
 
+bool VulkanRuntime::createSuballocatedBuffer(
+    VkDeviceSize size,
+    VkBufferUsageFlags usage,
+    VkMemoryPropertyFlags required_flags,
+    GpuBuffer& out_buf,
+    std::string* out_error,
+    VkMemoryPropertyFlags preferred_flags) const {
+    out_buf = {};
+    if (!cynnl_ctx_ || !impl_) return fail(out_error, "VulkanRuntime not initialized");
+    const auto& tbl = cynnl_ctx_->table();
+    VkDevice dev = cynnl_ctx_->device();
+
+    out_buf.size = std::max<VkDeviceSize>(size, 16);
+    VkBufferCreateInfo bci{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+    bci.size = out_buf.size;
+    bci.usage = usage;
+    bci.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    if (const VkResult r = tbl.vkCreateBuffer(dev, &bci, nullptr, &out_buf.buffer); r != VK_SUCCESS) {
+        out_buf = {};
+        return fail(out_error, vkFailMessage("vkCreateBuffer", r));
+    }
+    VkMemoryRequirements req{};
+    tbl.vkGetBufferMemoryRequirements(dev, out_buf.buffer, &req);
+    if ((usage & VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT) != 0u) {
+        // Device addresses handed to vkCmdConvertCooperativeVectorMatrixNV must be 64-byte aligned
+        // (VUID-...-pInfo-10084/10085); a dedicated allocation used to guarantee it implicitly.
+        req.alignment = std::max<VkDeviceSize>(req.alignment, 64);
+    }
+
+    auto alloc = impl_->allocator.allocate(req, required_flags, preferred_flags, cynnl::vk::AllocationTiling::Linear);
+    if (!alloc.ok() && (required_flags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) != 0u &&
+        (required_flags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) == 0u) {
+        // Device-local is a preference for GPU-only buffers (UMA / exotic heaps).
+        alloc = impl_->allocator.allocate(req, required_flags & ~VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
+                                          preferred_flags | VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
+                                          cynnl::vk::AllocationTiling::Linear);
+    }
+    if (!alloc.ok()) {
+        tbl.vkDestroyBuffer(dev, out_buf.buffer, nullptr);
+        out_buf = {};
+        return fail(out_error, detail::statusMessage("DeviceAllocator::allocate", alloc.status()));
+    }
+    out_buf.allocation = alloc.value();
+    out_buf.memory = out_buf.allocation.memory;
+    if (const VkResult r = tbl.vkBindBufferMemory(dev, out_buf.buffer, out_buf.allocation.memory,
+                                                  out_buf.allocation.offset);
+        r != VK_SUCCESS) {
+        destroyBuffer(out_buf);
+        return fail(out_error, vkFailMessage("vkBindBufferMemory", r));
+    }
+    if ((usage & VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT) != 0 && tbl.vkGetBufferDeviceAddress != nullptr) {
+        VkBufferDeviceAddressInfo bdai{VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO};
+        bdai.buffer = out_buf.buffer;
+        out_buf.device_address = tbl.vkGetBufferDeviceAddress(dev, &bdai);
+    }
+    return true;
+}
+
 void VulkanRuntime::destroyBuffer(GpuBuffer& buf) const {
-    if (!cynnl_ctx_) return;
+    if (!cynnl_ctx_) {
+        buf = {};
+        return;
+    }
     const auto& tbl = cynnl_ctx_->table();
     VkDevice dev = cynnl_ctx_->device();
     if (buf.buffer != VK_NULL_HANDLE) tbl.vkDestroyBuffer(dev, buf.buffer, nullptr);
-    if (buf.memory != VK_NULL_HANDLE) tbl.vkFreeMemory(dev, buf.memory, nullptr);
+    if (buf.allocation.valid()) {
+        if (impl_) impl_->allocator.free(buf.allocation);
+    } else if (buf.memory != VK_NULL_HANDLE) {
+        tbl.vkFreeMemory(dev, buf.memory, nullptr);
+    }
     buf = {};
+}
+
+bool VulkanRuntime::isFormatUsable(VkFormat format, std::string* out_reason) const {
+    if (!cynnl_ctx_ || !impl_) return fail(out_reason, "VulkanRuntime not initialized");
+    if (format == VK_FORMAT_UNDEFINED) return fail(out_reason, "VK_FORMAT_UNDEFINED");
+    if (isBcFormat(format) && !caps_.supports_bc_textures) {
+        return fail(out_reason,
+                    "BCn image format requires VkPhysicalDeviceFeatures::textureCompressionBC, which is not "
+                    "enabled on this VkDevice (or not supported)");
+    }
+    if (isAstcLdrFormat(format) && !caps_.supports_astc_ldr_textures) {
+        return fail(out_reason,
+                    "ASTC image format requires VkPhysicalDeviceFeatures::textureCompressionASTC_LDR, which is not "
+                    "enabled on this VkDevice (or not supported); decode ASTC to block buffers instead");
+    }
+    if (impl_->get_format_props) {
+        VkFormatProperties fp{};
+        impl_->get_format_props(cynnl_ctx_->physicalDevice(), format, &fp);
+        const VkFormatFeatureFlags need = VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_TRANSFER_DST_BIT;
+        if ((fp.optimalTilingFeatures & need) != need) {
+            return fail(out_reason, "Format " + std::to_string(static_cast<int>(format)) +
+                                        " does not support optimal-tiling sampling + transfer on this device");
+        }
+    }
+    return true;
 }
 
 bool VulkanRuntime::createCompressedImage(
@@ -264,17 +672,23 @@ bool VulkanRuntime::createCompressedImage(
     uint32_t mip_levels,
     VkFormat format,
     VkImageUsageFlags usage,
-    GpuCompressedImage& out_img) const {
-    if (!cynnl_ctx_) return false;
+    GpuCompressedImage& out_img,
+    std::string* out_error) const {
+    out_img = {};
+    if (!cynnl_ctx_ || !impl_) return fail(out_error, "VulkanRuntime not initialized");
+    if (width == 0u || height == 0u) return fail(out_error, "Compressed image extent must be non-zero");
+    if (!isFormatUsable(format, out_error)) return false;
     const auto& tbl = cynnl_ctx_->table();
     VkDevice dev = cynnl_ctx_->device();
 
-    out_img = {};
+    uint32_t max_mips = 1u;
+    for (uint32_t d = std::max(width, height); d > 1u; d >>= 1u) ++max_mips;
+
     VkImageCreateInfo ici{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
     ici.imageType = VK_IMAGE_TYPE_2D;
     ici.format = format;
     ici.extent = {width, height, 1};
-    ici.mipLevels = std::max(1u, mip_levels);
+    ici.mipLevels = std::clamp(mip_levels, 1u, max_mips);
     ici.arrayLayers = 1;
     ici.samples = VK_SAMPLE_COUNT_1_BIT;
     ici.tiling = VK_IMAGE_TILING_OPTIMAL;
@@ -282,31 +696,30 @@ bool VulkanRuntime::createCompressedImage(
     ici.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
     ici.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
 
-    if (tbl.vkCreateImage(dev, &ici, nullptr, &out_img.image) != VK_SUCCESS) {
-        return false;
+    if (const VkResult r = tbl.vkCreateImage(dev, &ici, nullptr, &out_img.image); r != VK_SUCCESS) {
+        out_img = {};
+        return fail(out_error, vkFailMessage("vkCreateImage", r));
     }
 
     VkMemoryRequirements req{};
     tbl.vkGetImageMemoryRequirements(dev, out_img.image, &req);
-    auto idx_res = cynnl_ctx_->findMemoryType(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-    if (!idx_res.ok()) {
-        idx_res = cynnl_ctx_->findMemoryType(req.memoryTypeBits, 0);
+    auto alloc = impl_->allocator.allocate(req, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0,
+                                           cynnl::vk::AllocationTiling::Optimal);
+    if (!alloc.ok()) {
+        alloc = impl_->allocator.allocate(req, 0, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
+                                          cynnl::vk::AllocationTiling::Optimal);
     }
-    if (!idx_res.ok()) {
+    if (!alloc.ok()) {
         destroyCompressedImage(out_img);
-        return false;
+        return fail(out_error, detail::statusMessage("DeviceAllocator::allocate (image)", alloc.status()));
     }
-
-    VkMemoryAllocateInfo mai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
-    mai.allocationSize = req.size;
-    mai.memoryTypeIndex = idx_res.value();
-    if (tbl.vkAllocateMemory(dev, &mai, nullptr, &out_img.memory) != VK_SUCCESS) {
+    out_img.allocation = alloc.value();
+    out_img.memory = out_img.allocation.memory;
+    if (const VkResult r = tbl.vkBindImageMemory(dev, out_img.image, out_img.allocation.memory,
+                                                 out_img.allocation.offset);
+        r != VK_SUCCESS) {
         destroyCompressedImage(out_img);
-        return false;
-    }
-    if (tbl.vkBindImageMemory(dev, out_img.image, out_img.memory, 0) != VK_SUCCESS) {
-        destroyCompressedImage(out_img);
-        return false;
+        return fail(out_error, vkFailMessage("vkBindImageMemory", r));
     }
 
     VkImageViewCreateInfo vci{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
@@ -314,9 +727,10 @@ bool VulkanRuntime::createCompressedImage(
     vci.viewType = VK_IMAGE_VIEW_TYPE_2D;
     vci.format = format;
     vci.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, ici.mipLevels, 0, 1};
-    if (tbl.vkCreateImageView(dev, &vci, nullptr, &out_img.view) != VK_SUCCESS) {
+    if (const VkResult r = tbl.vkCreateImageView(dev, &vci, nullptr, &out_img.view); r != VK_SUCCESS) {
+        out_img.view = VK_NULL_HANDLE;
         destroyCompressedImage(out_img);
-        return false;
+        return fail(out_error, vkFailMessage("vkCreateImageView", r));
     }
 
     out_img.format = format;
@@ -327,12 +741,19 @@ bool VulkanRuntime::createCompressedImage(
 }
 
 void VulkanRuntime::destroyCompressedImage(GpuCompressedImage& img) const {
-    if (!cynnl_ctx_) return;
+    if (!cynnl_ctx_) {
+        img = {};
+        return;
+    }
     const auto& tbl = cynnl_ctx_->table();
     VkDevice dev = cynnl_ctx_->device();
     if (img.view != VK_NULL_HANDLE) tbl.vkDestroyImageView(dev, img.view, nullptr);
     if (img.image != VK_NULL_HANDLE) tbl.vkDestroyImage(dev, img.image, nullptr);
-    if (img.memory != VK_NULL_HANDLE) tbl.vkFreeMemory(dev, img.memory, nullptr);
+    if (img.allocation.valid()) {
+        if (impl_) impl_->allocator.free(img.allocation);
+    } else if (img.memory != VK_NULL_HANDLE) {
+        tbl.vkFreeMemory(dev, img.memory, nullptr);
+    }
     img = {};
 }
 
@@ -343,19 +764,21 @@ bool VulkanRuntime::uploadAsset(
     GpuAsset& out_gpu_asset,
     bool apply_denorm,
     std::string* out_error) const {
-    if (!cynnl_ctx_) {
-        if (out_error) *out_error = "VulkanRuntime not initialized";
-        return false;
+    out_gpu_asset = {};
+    if (!cynnl_ctx_ || !impl_) {
+        return fail(out_error, "VulkanRuntime not initialized");
+    }
+    if (transfer_queue == VK_NULL_HANDLE || cmd_pool == VK_NULL_HANDLE) {
+        return fail(out_error, "uploadAsset requires a valid VkQueue and VkCommandPool");
     }
     if (auto vr = validateAsset(asset); !vr) {
-        if (out_error) *out_error = vr.error;
-        return false;
+        return fail(out_error, "Invalid CntcAsset: " + vr.error);
+    }
+    if (std::string err; !validateUploadBounds(asset, &err)) {
+        return fail(out_error, "Malformed CntcAsset: " + err);
     }
 
-    const CntcMlpHeader* active_mlp = asset.findMlp(asset.grid_header.mlp_id);
-    if (!active_mlp) {
-        active_mlp = &asset.mlp_headers[0];
-    }
+    const CntcMlpHeader* active_mlp = asset.findMlp(asset.grid_header.mlp_id); // non-null (validated)
 
     GpuAssetInfoUbo info_ubo{};
     info_ubo.width = asset.header.width;
@@ -371,13 +794,14 @@ bool VulkanRuntime::uploadAsset(
     info_ubo.num_layers = active_mlp->num_layers;
     info_ubo.weight_format = active_mlp->weight_format;
 
-    // Unpack active MLP directly into CyNNL's inline & cooperative parameter layouts
+    // Unpack active MLP directly into CyNNL's inline & cooperative parameter layouts.
+    // Every offset below was bounds-checked by validateUploadBounds(); reads are unaligned-safe.
     const uint8_t* mlp_base = asset.mlp_payload.data() + active_mlp->data_offset;
+    const uint32_t num_layers = active_mlp->num_layers;
     CntcLayerMeta metas[kMaxLayers]{};
-    std::memcpy(metas, mlp_base, sizeof(metas));
+    std::memcpy(metas, mlp_base, num_layers * sizeof(CntcLayerMeta));
     const auto wfmt = static_cast<WeightFormat>(active_mlp->weight_format);
 
-    const uint32_t num_layers = active_mlp->num_layers;
     std::vector<GpuCynnlLayerDesc> cynnl_layers(num_layers);
     std::vector<uint16_t> cynnl_fp16_params;
     std::vector<float> cynnl_float_params;
@@ -390,18 +814,39 @@ bool VulkanRuntime::uploadAsset(
     std::vector<uint64_t> coop_opt_sizes(num_layers, 0);
 
     bool use_opt_layout = caps_.supports_coop_vec_optimal_layout;
-    uint32_t opt_byte_cursor = 0;
+    uint64_t opt_byte_cursor = 0;
+
+    // Mode A CoopVec shader instantiates cynnlMlpEvalCoopVec<16|32|64> from the first hidden width.
+    const uint32_t first_hidden_pad = cynnl::alignUp16(active_mlp->layer_dims[1]);
+    bool coopvec_compatible = num_layers >= 2u &&
+        (first_hidden_pad == 16u || first_hidden_pad == 32u || first_hidden_pad == 64u);
+
+    auto weightAt = [&](const uint8_t* w_ptr, uint32_t o, uint32_t k, uint32_t in_dim, float ws,
+                        float& wf, uint16_t& wh, int8_t& wi) {
+        if (wfmt == WeightFormat::Float16) {
+            wh = readUnaligned<uint16_t>(w_ptr + (static_cast<size_t>(o) * in_dim + k) * 2u);
+            wf = cynnl::halfBitsToFloat(wh);
+            wi = 0;
+        } else {
+            wi = static_cast<int8_t>(w_ptr[static_cast<size_t>(o) * in_dim + k]);
+            wf = static_cast<float>(wi) * ws;
+            wh = cynnl::floatToHalfBits(wf);
+        }
+    };
 
     for (uint32_t l = 0; l < num_layers; ++l) {
         const uint32_t in_dim = active_mlp->layer_dims[l];
         const uint32_t out_dim = active_mlp->layer_dims[l + 1];
         const bool is_last = (l + 1u == num_layers);
         const uint32_t act_id = toCynnlActivationId(active_mlp->activation, is_last);
+        if (!is_last && cynnl::alignUp16(out_dim) != first_hidden_pad) coopvec_compatible = false;
 
         const auto& meta = metas[l];
         const uint8_t* w_ptr = mlp_base + meta.weights_offset;
-        const float* scales = reinterpret_cast<const float*>(mlp_base + meta.scales_offset);
-        const float* biases = reinterpret_cast<const float*>(mlp_base + meta.biases_offset);
+        const uint8_t* scales = mlp_base + meta.scales_offset;
+        const uint8_t* biases = mlp_base + meta.biases_offset;
+        auto scaleAt = [&](uint32_t o) { return readUnaligned<float>(scales + o * sizeof(float)); };
+        auto biasAt = [&](uint32_t o) { return readUnaligned<float>(biases + o * sizeof(float)); };
 
         // 1) CyNNL inline layout (FP16 + DP4a)
         while ((cynnl_float_params.size() & 1u) != 0u) {
@@ -414,20 +859,13 @@ bool VulkanRuntime::uploadAsset(
         const uint32_t q_scale_off = static_cast<uint32_t>(cynnl_int8_scales.size());
 
         for (uint32_t o = 0; o < out_dim; ++o) {
-            const float ws = scales[o];
+            const float ws = scaleAt(o);
             cynnl_int8_scales.push_back(ws);
             for (uint32_t k = 0; k < in_dim; ++k) {
                 float wf = 0.0f;
                 uint16_t wh = 0;
                 int8_t wi = 0;
-                if (wfmt == WeightFormat::Float16) {
-                    std::memcpy(&wh, w_ptr + (o * in_dim + k) * 2u, sizeof(uint16_t));
-                    wf = cynnl::halfBitsToFloat(wh);
-                } else {
-                    wi = static_cast<int8_t>(w_ptr[o * in_dim + k]);
-                    wf = static_cast<float>(wi) * ws;
-                    wh = cynnl::floatToHalfBits(wf);
-                }
+                weightAt(w_ptr, o, k, in_dim, ws, wf, wh, wi);
                 cynnl_float_params.push_back(wf);
                 cynnl_fp16_params.push_back(wh);
                 cynnl_int8_weights.push_back(static_cast<uint8_t>(wi));
@@ -439,8 +877,8 @@ bool VulkanRuntime::uploadAsset(
 
         const uint32_t b_elem_off = static_cast<uint32_t>(cynnl_float_params.size());
         for (uint32_t o = 0; o < out_dim; ++o) {
-            cynnl_float_params.push_back(biases[o]);
-            cynnl_fp16_params.push_back(cynnl::floatToHalfBits(biases[o]));
+            cynnl_float_params.push_back(biasAt(o));
+            cynnl_fp16_params.push_back(cynnl::floatToHalfBits(biasAt(o)));
         }
 
         auto& dl = cynnl_layers[l];
@@ -466,22 +904,19 @@ bool VulkanRuntime::uploadAsset(
 
         for (uint32_t o = 0; o < pad_out; ++o) {
             if (o < out_dim) {
-                const float ws = scales[o];
+                const float ws = scaleAt(o);
                 for (uint32_t k = 0; k < pad_in; ++k) {
                     if (k < in_dim) {
-                        if (wfmt == WeightFormat::Float16) {
-                            uint16_t hw = 0;
-                            std::memcpy(&hw, w_ptr + (o * in_dim + k) * 2u, sizeof(uint16_t));
-                            coop_fp16_weights.push_back(hw);
-                        } else {
-                            const int8_t qi = static_cast<int8_t>(w_ptr[o * in_dim + k]);
-                            coop_fp16_weights.push_back(cynnl::floatToHalfBits(static_cast<float>(qi) * ws));
-                        }
+                        float wf = 0.0f;
+                        uint16_t wh = 0;
+                        int8_t wi = 0;
+                        weightAt(w_ptr, o, k, in_dim, ws, wf, wh, wi);
+                        coop_fp16_weights.push_back(wh);
                     } else {
                         coop_fp16_weights.push_back(0);
                     }
                 }
-                coop_fp16_biases.push_back(cynnl::floatToHalfBits(biases[o]));
+                coop_fp16_biases.push_back(cynnl::floatToHalfBits(biasAt(o)));
             } else {
                 for (uint32_t k = 0; k < pad_in; ++k) coop_fp16_weights.push_back(0);
                 coop_fp16_biases.push_back(0);
@@ -510,9 +945,13 @@ bool VulkanRuntime::uploadAsset(
                 queried > 0) {
                 opt_sz = static_cast<uint64_t>(queried);
             } else {
-                use_opt_layout = false;
+                use_opt_layout = false; // size query failed: RowMajor fallback
             }
+        } else {
+            use_opt_layout = false;
         }
+#else
+        use_opt_layout = false;
 #endif
         coop_opt_sizes[l] = opt_sz;
 
@@ -525,11 +964,11 @@ bool VulkanRuntime::uploadAsset(
         cl.srcBiasOffset = b_elem_off;
         cl.dstWeightHalfOff = cw_off;
         cl.dstBiasHalfOff = cb_off;
-        cl.optWeightByteOff = opt_byte_cursor;
+        cl.optWeightByteOff = static_cast<uint32_t>(opt_byte_cursor);
         cl.useBias = 1u;
         cl.activation = act_id;
 
-        opt_byte_cursor = static_cast<uint32_t>(cynnl::alignUp64(opt_byte_cursor + opt_sz, 64ull));
+        opt_byte_cursor = cynnl::alignUp64(opt_byte_cursor + opt_sz, 64ull);
     }
 
     if (cynnl_fp16_params.empty()) cynnl_fp16_params.resize(8, 0);
@@ -547,6 +986,7 @@ bool VulkanRuntime::uploadAsset(
         cn.scale = 1.0f;
         cn.bias = 0.0f;
         cn.color_space = 0;
+        cn.reserved = 0;
     }
     for (const auto& t : asset.textures) {
         for (uint32_t lc = 0; lc < t.channel_count && lc < 4; ++lc) {
@@ -561,97 +1001,106 @@ bool VulkanRuntime::uploadAsset(
 
     Bc7HintsTable hints_tbl{};
     const bool has_hints = extractBc7HintsChunk(asset, hints_tbl) && !hints_tbl.payload.empty();
+    if (has_hints) {
+        if (std::string err; !validateHints(asset, hints_tbl, &err)) {
+            return fail(out_error, "Malformed CntcAsset: " + err);
+        }
+    }
     static constexpr uint8_t kDummyHints[16] = {
         0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF
     };
 
-    const auto& tbl = cynnl_ctx_->table();
-    VkDevice dev = cynnl_ctx_->device();
-
-    VkCommandBufferAllocateInfo cbai{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
-    cbai.commandPool = cmd_pool;
-    cbai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
-    cbai.commandBufferCount = 1;
-    VkCommandBuffer cmd = VK_NULL_HANDLE;
-    tbl.vkAllocateCommandBuffers(dev, &cbai, &cmd);
-
-    const auto dev_flags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
-    const auto host_flags = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+    // ---- Device buffers (sub-allocated) + one staging buffer ---------------------------------
     const VkBufferUsageFlags bda_flag = use_opt_layout ? VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT : 0u;
-
-    struct PendingCopy {
-        GpuBuffer staging;
-        VkBuffer dst;
+    struct Upload {
+        GpuBuffer* dst;
+        VkBufferUsageFlags usage;
+        const void* data;
         VkDeviceSize size;
+        VkDeviceSize staging_offset;
     };
-    std::vector<PendingCopy> copies;
-    auto stageUpload = [&](GpuBuffer& dst, VkBufferUsageFlags usage, const void* data, VkDeviceSize sz) -> bool {
-        if (!createBuffer(sz, usage | VK_BUFFER_USAGE_TRANSFER_DST_BIT, dev_flags, dst)) return false;
-        GpuBuffer stg{};
-        if (!createBuffer(sz, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, host_flags, stg)) return false;
-        void* p = nullptr;
-        tbl.vkMapMemory(dev, stg.memory, 0, sz, 0, &p);
-        std::memcpy(p, data, static_cast<size_t>(sz));
-        tbl.vkUnmapMemory(dev, stg.memory);
-        copies.push_back({stg, dst.buffer, sz});
-        return true;
+    const VkBufferUsageFlags ssbo = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
+    GpuAsset& g = out_gpu_asset;
+    std::vector<Upload> uploads = {
+        {&g.asset_info_ubo, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, &info_ubo, sizeof(info_ubo), 0},
+        {&g.mip_grids_ssbo, ssbo, asset.mip_grids.data(), asset.mip_grids.size() * sizeof(CntcMipGridDesc), 0},
+        {&g.latent_ssbo, ssbo, asset.latent_data.data(), asset.latent_data.size(), 0},
+        {&g.channel_norms_ssbo, ssbo, ch_norms.data(), ch_norms.size() * sizeof(GpuChannelNorm), 0},
+        {&g.bc7_hints_ssbo, ssbo, has_hints ? hints_tbl.payload.data() : kDummyHints,
+         has_hints ? hints_tbl.payload.size() : sizeof(kDummyHints), 0},
+        {&g.cynnl_layers_ssbo, ssbo, cynnl_layers.data(), cynnl_layers.size() * sizeof(GpuCynnlLayerDesc), 0},
+        {&g.cynnl_fp16_params_ssbo, ssbo, cynnl_fp16_params.data(), cynnl_fp16_params.size() * sizeof(uint16_t), 0},
+        {&g.cynnl_int8_weights_ssbo, ssbo, cynnl_int8_weights.data(), cynnl_int8_weights.size(), 0},
+        {&g.cynnl_int8_scales_ssbo, ssbo, cynnl_int8_scales.data(), cynnl_int8_scales.size() * sizeof(float), 0},
+        {&g.cynnl_float_params_ssbo, ssbo, cynnl_float_params.data(), cynnl_float_params.size() * sizeof(float), 0},
+        {&g.coop_layers_ssbo, ssbo, coop_layers.data(), coop_layers.size() * sizeof(GpuCynnlCoopLayerMeta), 0},
+        {&g.fp16_weights_ssbo, ssbo | bda_flag, coop_fp16_weights.data(), coop_fp16_weights.size() * sizeof(uint16_t), 0},
+        {&g.fp16_biases_ssbo, ssbo, coop_fp16_biases.data(), coop_fp16_biases.size() * sizeof(uint16_t), 0},
     };
 
-    bool ok = true;
-    ok = ok && stageUpload(out_gpu_asset.asset_info_ubo, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, &info_ubo, sizeof(info_ubo));
-    ok = ok && stageUpload(out_gpu_asset.mip_grids_ssbo, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
-                           asset.mip_grids.data(), asset.mip_grids.size() * sizeof(CntcMipGridDesc));
-    ok = ok && stageUpload(out_gpu_asset.latent_ssbo, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
-                           asset.latent_data.data(), asset.latent_data.size());
-    ok = ok && stageUpload(out_gpu_asset.channel_norms_ssbo, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
-                           ch_norms.data(), ch_norms.size() * sizeof(GpuChannelNorm));
-    ok = ok && stageUpload(out_gpu_asset.bc7_hints_ssbo, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
-                           has_hints ? hints_tbl.payload.data() : kDummyHints,
-                           has_hints ? hints_tbl.payload.size() : sizeof(kDummyHints));
-
-    ok = ok && stageUpload(out_gpu_asset.cynnl_layers_ssbo, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
-                           cynnl_layers.data(), cynnl_layers.size() * sizeof(GpuCynnlLayerDesc));
-    ok = ok && stageUpload(out_gpu_asset.cynnl_fp16_params_ssbo, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
-                           cynnl_fp16_params.data(), cynnl_fp16_params.size() * sizeof(uint16_t));
-    ok = ok && stageUpload(out_gpu_asset.cynnl_int8_weights_ssbo, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
-                           cynnl_int8_weights.data(), cynnl_int8_weights.size());
-    ok = ok && stageUpload(out_gpu_asset.cynnl_int8_scales_ssbo, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
-                           cynnl_int8_scales.data(), cynnl_int8_scales.size() * sizeof(float));
-    ok = ok && stageUpload(out_gpu_asset.cynnl_float_params_ssbo, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
-                           cynnl_float_params.data(), cynnl_float_params.size() * sizeof(float));
-
-    ok = ok && stageUpload(out_gpu_asset.coop_layers_ssbo, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
-                           coop_layers.data(), coop_layers.size() * sizeof(GpuCynnlCoopLayerMeta));
-    ok = ok && stageUpload(out_gpu_asset.fp16_weights_ssbo, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | bda_flag,
-                           coop_fp16_weights.data(), coop_fp16_weights.size() * sizeof(uint16_t));
-    ok = ok && stageUpload(out_gpu_asset.fp16_biases_ssbo, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
-                           coop_fp16_biases.data(), coop_fp16_biases.size() * sizeof(uint16_t));
-
-    if (ok && use_opt_layout && opt_byte_cursor > 0u) {
-        if (!createBuffer(opt_byte_cursor,
-                          VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
-                          dev_flags,
-                          out_gpu_asset.coopvec_opt_weights_ssbo)) {
-            use_opt_layout = false;
-        }
+    VkDeviceSize staging_bytes = 0;
+    for (auto& u : uploads) {
+        u.staging_offset = staging_bytes;
+        staging_bytes = cynnl::alignUp64(staging_bytes + u.size, 16ull);
     }
 
-    if (ok) {
-        VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
-        bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-        tbl.vkBeginCommandBuffer(cmd, &bi);
-
-        for (const auto& c : copies) {
-            VkBufferCopy copy{0, 0, c.size};
-            tbl.vkCmdCopyBuffer(cmd, c.staging.buffer, c.dst, 1, &copy);
+    std::string err;
+    bool ok = true;
+    for (auto& u : uploads) {
+        // Rounded up to 16 bytes: ByteAddressBuffer loads read whole 32-bit words.
+        const VkDeviceSize sz = cynnl::alignUp64(std::max<VkDeviceSize>(u.size, 16), 16ull);
+        if (!createSuballocatedBuffer(sz, u.usage | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                                      VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, *u.dst, &err)) {
+            ok = false;
+            break;
         }
+    }
+    if (ok && use_opt_layout && opt_byte_cursor > 0u) {
+        if (!createSuballocatedBuffer(opt_byte_cursor,
+                                      VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
+                                      VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, g.coopvec_opt_weights_ssbo, &err)) {
+            use_opt_layout = false; // RowMajor fallback
+            err.clear();
+        }
+    }
+    if (ok && impl_->staging.size < staging_bytes) {
+        destroyBuffer(impl_->staging);
+        ok = createSuballocatedBuffer(staging_bytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+                                      VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT, impl_->staging, &err,
+                                      VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+        if (ok && impl_->staging.allocation.mapped == nullptr) {
+            ok = false;
+            err = "Upload staging buffer is not host-mapped";
+        }
+    }
+    if (!ok) {
+        destroyAsset(out_gpu_asset);
+        return fail(out_error, "Failed to allocate Vulkan GPU buffers for CntcAsset: " + err);
+    }
 
+    auto* staging_ptr = static_cast<uint8_t*>(impl_->staging.allocation.mapped);
+    for (const auto& u : uploads) {
+        if (u.size > 0) std::memcpy(staging_ptr + u.staging_offset, u.data, static_cast<size_t>(u.size));
+    }
+    if (auto st = impl_->allocator.flush(impl_->staging.allocation, 0, staging_bytes); !st.ok()) {
+        destroyAsset(out_gpu_asset);
+        return fail(out_error, detail::statusMessage("Flush upload staging", st));
+    }
+
+    const auto& tbl = cynnl_ctx_->table();
+    bool converted = false;
+    auto record = [&](VkCommandBuffer cmd) {
+        for (const auto& u : uploads) {
+            if (u.size == 0) continue;
+            VkBufferCopy copy{u.staging_offset, 0, u.size};
+            tbl.vkCmdCopyBuffer(cmd, impl_->staging.buffer, u.dst->buffer, 1, &copy);
+        }
 #ifdef VK_NV_COOPERATIVE_VECTOR_EXTENSION_NAME
-        // Convert RowMajor FP16 weights -> hardware InferencingOptimal layout directly on GPU!
+        // Convert RowMajor FP16 weights -> hardware InferencingOptimal layout directly on GPU
         if (use_opt_layout &&
             tbl.vkCmdConvertCooperativeVectorMatrixNV != nullptr &&
-            out_gpu_asset.fp16_weights_ssbo.device_address != 0 &&
-            out_gpu_asset.coopvec_opt_weights_ssbo.device_address != 0) {
+            g.fp16_weights_ssbo.device_address != 0 &&
+            g.coopvec_opt_weights_ssbo.device_address != 0) {
             cynnl_ctx_->barrierTransferToCompute(cmd);
 
             std::vector<VkConvertCooperativeVectorMatrixInfoNV> cinfos(num_layers);
@@ -662,10 +1111,10 @@ bool VulkanRuntime::uploadAsset(
                 VkConvertCooperativeVectorMatrixInfoNV ci{
                     VK_STRUCTURE_TYPE_CONVERT_COOPERATIVE_VECTOR_MATRIX_INFO_NV};
                 ci.srcSize = static_cast<size_t>(cl.paddedOut) * cl.paddedIn * sizeof(uint16_t);
-                ci.srcData.deviceAddress = out_gpu_asset.fp16_weights_ssbo.device_address +
+                ci.srcData.deviceAddress = g.fp16_weights_ssbo.device_address +
                     static_cast<VkDeviceAddress>(cl.dstWeightHalfOff) * sizeof(uint16_t);
                 ci.pDstSize = &dst_sizes[l];
-                ci.dstData.deviceAddress = out_gpu_asset.coopvec_opt_weights_ssbo.device_address +
+                ci.dstData.deviceAddress = g.coopvec_opt_weights_ssbo.device_address +
                     static_cast<VkDeviceAddress>(cl.optWeightByteOff);
                 ci.srcComponentType = VK_COMPONENT_TYPE_FLOAT16_KHR;
                 ci.dstComponentType = VK_COMPONENT_TYPE_FLOAT16_KHR;
@@ -678,38 +1127,34 @@ bool VulkanRuntime::uploadAsset(
                 cinfos[l] = ci;
             }
             tbl.vkCmdConvertCooperativeVectorMatrixNV(cmd, num_layers, cinfos.data());
-            cynnl_ctx_->barrierComputeToCompute(cmd);
-        } else {
-            use_opt_layout = false;
+            converted = true;
         }
-#else
-        use_opt_layout = false;
 #endif
+        // Uploaded data -> any later compute / transfer use on this queue.
+        cynnl_ctx_->barrierAllComputeTransfer(cmd);
+    };
 
-        tbl.vkEndCommandBuffer(cmd);
-
-        VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
-        si.commandBufferCount = 1;
-        si.pCommandBuffers = &cmd;
-        tbl.vkQueueSubmit(transfer_queue, 1, &si, VK_NULL_HANDLE);
-        tbl.vkQueueWaitIdle(transfer_queue);
-
-        out_gpu_asset.width = asset.header.width;
-        out_gpu_asset.height = asset.header.height;
-        out_gpu_asset.num_channels = asset.header.num_channels;
-        out_gpu_asset.num_mips = static_cast<uint32_t>(asset.mip_grids.size());
-        out_gpu_asset.has_bc7_hints = has_hints;
-        out_gpu_asset.coopvec_optimal_layout = use_opt_layout;
-        out_gpu_asset.textures = asset.textures;
-        out_gpu_asset.bc7_hints_table = std::move(hints_tbl);
-    } else {
+    if (!impl_->upload_submit.submitAndWait(*cynnl_ctx_, transfer_queue, cmd_pool, record, &err, "uploadAsset submit")) {
         destroyAsset(out_gpu_asset);
-        if (out_error) *out_error = "Failed to allocate Vulkan GPU buffers for CntcAsset";
+        return fail(out_error, err);
+    }
+    if (impl_->staging.size > kKeepStagingBytes) {
+        destroyBuffer(impl_->staging); // do not keep large host-visible staging memory around
+    }
+    if (!converted) {
+        destroyBuffer(g.coopvec_opt_weights_ssbo);
     }
 
-    for (auto& c : copies) destroyBuffer(c.staging);
-    tbl.vkFreeCommandBuffers(dev, cmd_pool, 1, &cmd);
-    return ok;
+    g.width = asset.header.width;
+    g.height = asset.header.height;
+    g.num_channels = asset.header.num_channels;
+    g.num_mips = static_cast<uint32_t>(asset.mip_grids.size());
+    g.has_bc7_hints = has_hints;
+    g.coopvec_optimal_layout = converted;
+    g.coopvec_compatible = coopvec_compatible;
+    g.textures = asset.textures;
+    g.bc7_hints_table = std::move(hints_tbl);
+    return true;
 }
 
 void VulkanRuntime::destroyAsset(GpuAsset& gpu_asset) const {

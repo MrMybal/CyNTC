@@ -5,6 +5,7 @@
 
 #include <array>
 #include <cstdint>
+#include <memory>
 #include <span>
 #include <string>
 #include <vector>
@@ -49,22 +50,26 @@ struct TileOutputTarget {
     uint32_t texture_index = 0;
     uint32_t dst_block_offset_x = 0;
     uint32_t dst_block_offset_y = 0;
-    uint32_t dst_row_stride_blocks = 0; // 0 = tile_blocks_x
+    uint32_t dst_row_stride_blocks = 0; // 0 = this output's block count along X
     DesktopFormat format_override = DesktopFormat::None;
     ArmFormat arm_format_override = ArmFormat::None;
     bool use_bc7_hints = true;
 };
 
+// Outputs may mix block sizes (ASTC 6x6 next to BCn / ASTC 4x4). The tile's pixel footprint is
+// tile_blocks_x/y x the block size of outputs[0]; every output covers that footprint with blocks of
+// its own size (ceil(footprint / block size) blocks). One MLP pass is recorded per block-size group,
+// so a mixed request costs two passes instead of one.
 struct TileMultiOutputParams {
     uint32_t mip_level = 0;
     int32_t  tile_origin_px_x = 0;
     int32_t  tile_origin_px_y = 0;
-    uint32_t tile_blocks_x = 0;
+    uint32_t tile_blocks_x = 0;         // In blocks of outputs[0]'s size
     uint32_t tile_blocks_y = 0;
     uint32_t output_width = 0;          // 0 = native mip width; != native enables dynamic upscale (auto-disables BCH7 hints)
     uint32_t output_height = 0;         // 0 = native mip height
     ModeABackend backend = ModeABackend::Auto;
-    std::vector<TileOutputTarget> outputs; // 1..4 outputs encoded in parallel from 1 MLP pass!
+    std::vector<TileOutputTarget> outputs; // 1..4 outputs encoded in parallel from 1 MLP pass per block size
 };
 
 struct FullMultiDecompressOptions {
@@ -79,12 +84,21 @@ struct FullMultiDecompressOptions {
     std::vector<TileOutputTarget> outputs;
 };
 
+// Block size (4 or 6 px) and bytes per block of an output (0 when the format is invalid).
+uint32_t tileOutputBlockDim(const TileOutputTarget& ot) noexcept;
+uint32_t tileOutputBlockBytes(const GpuAsset& asset, const TileOutputTarget& ot) noexcept;
+
 // Fused 1-pass compute pipeline for Modes B (SVT Tile) and C (Full VRAM / Inference on Load):
 // Latent Grids -> CyNNL MLP (FP16 / DP4a / VK_KHR_cooperative_matrix) -> 1..4 parallel BC1..BC7 or ASTC 4x4/6x6 outputs!
 // Zero intermediate RGBA texture in VRAM.
+//
+// The synchronous helpers (decompressFull*, decompress*ToBlockBuffer*) submit through a cached
+// fence ring (cynnl::vk::SubmitContext) and wait only for their own submission; scratch buffers and
+// the timestamp query pool are kept per decompressor and grown on demand. Not thread-safe.
+// Destroy the decompressor before the command pools / queues passed to it.
 class TileDecompressor {
 public:
-    TileDecompressor() = default;
+    TileDecompressor();
     ~TileDecompressor();
 
     TileDecompressor(const TileDecompressor&) = delete;
@@ -96,26 +110,34 @@ public:
     bool supportsBackend(ModeABackend backend) const noexcept;
     ModeABackend resolveBackend(ModeABackend requested, bool is_astc_6x6 = false) const noexcept;
 
-    VkDescriptorSet allocateAndUpdateSet(const GpuAsset& asset, VkBuffer out_blocks_ssbo, bool for_coopmat = false) const;
+    // The set remembers whether it was allocated with the CoopMat layout (for_coopmat=true and
+    // CoopMat available); the cmd* functions resolve Auto accordingly and reject mismatches.
+    VkDescriptorSet allocateAndUpdateSet(const GpuAsset& asset, VkBuffer out_blocks_ssbo, bool for_coopmat = false,
+                                         std::string* out_error = nullptr) const;
     VkDescriptorSet allocateAndUpdateMultiSet(
         const GpuAsset& asset,
         std::span<const VkBuffer> out_blocks_ssbos,
-        bool for_coopmat = false) const;
+        bool for_coopmat = false,
+        std::string* out_error = nullptr) const;
+    bool isCoopMatSet(VkDescriptorSet set) const noexcept;
     void freeSet(VkDescriptorSet set) const;
 
-    // Mode B primitive (single output): record 1-pass fused Latent -> MLP -> BCn/ASTC into caller's Async Compute command buffer
-    void cmdDecompressTileToBlocks(
+    // Mode B primitive (single output): record 1-pass fused Latent -> MLP -> BCn/ASTC into caller's Async Compute
+    // command buffer. Returns false (nothing recorded) on invalid parameters or a backend / set-layout mismatch.
+    bool cmdDecompressTileToBlocks(
         VkCommandBuffer cmd,
         VkDescriptorSet set,
         const GpuAsset& asset,
-        const TileDecompressParams& params) const;
+        const TileDecompressParams& params,
+        std::string* out_error = nullptr) const;
 
-    // Mode B primitive (multi-output PBR): evaluate MLP ONCE, encode 1..4 logical textures in parallel in 1 dispatch!
-    void cmdDecompressTileMultiOutput(
+    // Mode B primitive (multi-output PBR): evaluate MLP ONCE per block size, encode 1..4 logical textures in parallel.
+    bool cmdDecompressTileMultiOutput(
         VkCommandBuffer cmd,
         VkDescriptorSet set,
         const GpuAsset& asset,
-        const TileMultiOutputParams& params) const;
+        const TileMultiOutputParams& params,
+        std::string* out_error = nullptr) const;
 
     // Mode C (single output): Decompress entire texture (or dynamic upscale) into native BCn or ASTC VkImage
     bool decompressFullTextureToImage(
@@ -127,7 +149,9 @@ public:
         double* out_gpu_time_ms = nullptr,
         std::string* out_error = nullptr) const;
 
-    // Mode C (multi-output PBR 1-pass): Decompress 1..4 logical textures in a single fused MLP pass per mip!
+    // Mode C (multi-output PBR 1-pass): Decompress 1..4 logical textures in a single fused MLP pass per mip
+    // (per mip and block size when ASTC 6x6 is mixed with 4x4-block formats). Images are left in
+    // SHADER_READ_ONLY_OPTIMAL and are usable once this returns.
     bool decompressFullPackToImages(
         const GpuAsset& asset,
         const FullMultiDecompressOptions& options,
@@ -147,7 +171,9 @@ public:
         double* out_gpu_us = nullptr,
         std::string* out_error = nullptr) const;
 
-    // Decompress 1..4 logical textures for a tile/mip in 1 fused pass directly to host-readable block buffers
+    // Decompress 1..4 logical textures for a tile/mip in 1 fused pass directly to host-readable block buffers.
+    // out_blocks_per_output[i] holds ((dst_off_y + by_i - 1) * stride_i + dst_off_x + bx_i) blocks of output i,
+    // where bx_i/by_i are the output's block counts (see TileMultiOutputParams for mixed block sizes).
     bool decompressMultiMipToBlockBuffers(
         const GpuAsset& asset,
         const TileMultiOutputParams& params,
@@ -158,6 +184,14 @@ public:
         std::string* out_error = nullptr) const;
 
 private:
+    struct State;
+    struct GroupDispatch;
+    // Resolves the pipeline of one block-size group for `set` (no recording).
+    bool prepareGroup(VkDescriptorSet set, ModeABackend requested, GroupDispatch& g, std::string* out_error) const;
+    void recordGroup(VkCommandBuffer cmd, VkDescriptorSet set, const GpuAsset& asset,
+                     const TileMultiOutputParams& params, const GroupDispatch& g) const;
+    bool useCoopMatFor(ModeABackend requested, bool has_4x4, bool has_6x6) const noexcept;
+
     const VulkanRuntime* rt_ = nullptr;
     VkDescriptorSetLayout dsl_ = VK_NULL_HANDLE;
     VkDescriptorSetLayout dsl_coopmat_ = VK_NULL_HANDLE;
@@ -171,6 +205,7 @@ private:
     VkPipeline pipe_astc6x6_fp16_ = VK_NULL_HANDLE;
     VkPipeline pipe_astc6x6_dp4a_ = VK_NULL_HANDLE;
     VkPipeline pipe_astc6x6_coopmat_ = VK_NULL_HANDLE;
+    std::unique_ptr<State> st_;
 };
 
 } // namespace cyntc::runtime

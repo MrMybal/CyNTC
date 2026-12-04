@@ -123,7 +123,7 @@ CyNTC uses the [MIT license](LICENSE). Existing copyright and third-party attrib
 | --- | --- | --- |
 | [CyNNL](https://github.com/MrMybal/CyNNL) | MIT | Shared C++20/Slang/Vulkan neural network core (`cynnl::core`, `cynnl::vk`, inline MLP/CoopVec Slang modules) |
 | [nlohmann/json 3.11.3](https://github.com/nlohmann/json/tree/v3.11.3) | [MIT](licenses/nlohmann-json.txt) | Encoder configuration and JSON reports |
-| [stb](https://github.com/nothings/stb) | [MIT or public domain](licenses/stb.txt) | Image loading/writing; upstream `master` is selected by CMake |
+| [stb](https://github.com/nothings/stb) | [MIT or public domain](licenses/stb.txt) | Image loading/writing; CMake pins commit `6b5799b` |
 | [TinyEXR 1.0.9](https://github.com/syoyo/tinyexr/tree/v1.0.9) | [BSD-3-Clause and embedded OpenEXR notice](licenses/tinyexr-openexr.txt) | EXR I/O; uses stb zlib in this build |
 | [Vulkan-Headers 1.4.309](https://github.com/KhronosGroup/Vulkan-Headers/tree/v1.4.309) | [Apache-2.0 / MIT, per file](licenses/vulkan-headers.txt) | Optional GPU API headers |
 | [volk 1.4.309.0](https://github.com/zeux/volk/tree/vulkan-sdk-1.4.309.0) | [MIT](licenses/volk.txt) | Optional GPU function loading |

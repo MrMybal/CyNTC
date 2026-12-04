@@ -1,8 +1,10 @@
 #include <cyntc/core/container.hpp>
+#include <cyntc/core/bc7_hints.hpp>
 
 #include <algorithm>
 #include <cstring>
 #include <fstream>
+#include <new>
 
 namespace cyntc {
 
@@ -78,9 +80,58 @@ MlpPayloadLayout computeMlpPayloadLayout(const CntcMlpHeader& mlp_header) noexce
     return layout;
 }
 
+namespace {
+
+// a + b <= limit without wrapping (all arithmetic in 64 bits).
+constexpr uint32_t kMaxChunks = 4096;
+constexpr uint64_t kMaxLzExpansion = 256;
+
+constexpr bool rangeFits(uint64_t offset, uint64_t size, uint64_t limit) noexcept {
+    return offset <= limit && size <= limit - offset;
+}
+
+IoResult validateBc7HintsChunk(const CntcAsset& asset, const OptionalChunk& chunk) {
+    if (chunk.data.size() < sizeof(CntcBc7HintsHeader)) {
+        return {false, "BCH7 chunk too small"};
+    }
+    CntcBc7HintsHeader hdr{};
+    std::memcpy(&hdr, chunk.data.data(), sizeof(hdr));
+    if (hdr.version != 1u) {
+        return {false, "Unsupported BCH7 chunk version"};
+    }
+    const uint64_t entries_bytes = static_cast<uint64_t>(hdr.num_entries) * sizeof(CntcBc7HintEntry);
+    if (!rangeFits(sizeof(hdr), entries_bytes, chunk.data.size())) {
+        return {false, "BCH7 entry table exceeds chunk size"};
+    }
+    const uint64_t payload_offset = alignUp64(sizeof(hdr) + entries_bytes, kSectionAlign);
+    if (payload_offset > chunk.data.size()) {
+        return {false, "BCH7 payload offset exceeds chunk size"};
+    }
+    const uint64_t payload_size = chunk.data.size() - payload_offset;
+    for (uint32_t i = 0; i < hdr.num_entries; ++i) {
+        CntcBc7HintEntry e{};
+        std::memcpy(&e, chunk.data.data() + sizeof(hdr) + static_cast<size_t>(i) * sizeof(e), sizeof(e));
+        if (e.texture_index >= asset.textures.size() || e.mip_level >= asset.mip_grids.size()) {
+            return {false, "BCH7 entry references a missing texture or mip"};
+        }
+        const uint32_t mw = std::max(1u, asset.header.width >> e.mip_level);
+        const uint32_t mh = std::max(1u, asset.header.height >> e.mip_level);
+        if (e.blocks_x != (mw + 3u) / 4u || e.blocks_y != (mh + 3u) / 4u) {
+            return {false, "BCH7 entry block count does not match the mip size"};
+        }
+        if (!rangeFits(e.byte_offset, static_cast<uint64_t>(e.blocks_x) * e.blocks_y, payload_size)) {
+            return {false, "BCH7 entry range exceeds the hint payload"};
+        }
+    }
+    return {true, {}};
+}
+
+} // namespace
+
 IoResult validateAsset(const CntcAsset& asset) {
-    if (asset.header.width == 0 || asset.header.height == 0) {
-        return {false, "Asset width and height must be non-zero"};
+    if (asset.header.width == 0 || asset.header.height == 0 ||
+        asset.header.width > kMaxTextureDim || asset.header.height > kMaxTextureDim) {
+        return {false, "Asset width and height must be in [1..65536]"};
     }
     if (asset.header.num_channels == 0 || asset.header.num_channels > kMaxChannels) {
         return {false, "num_channels out of range [1..16]"};
@@ -97,30 +148,58 @@ IoResult validateAsset(const CntcAsset& asset) {
     if (!asset.findMlp(asset.grid_header.mlp_id)) {
         return {false, "grid_header.mlp_id does not reference any entry in mlp_headers"};
     }
-    if ((asset.grid_header.grid0_channels % 4) != 0 || (asset.grid_header.grid1_channels % 4) != 0) {
+    const auto& gh = asset.grid_header;
+    if (gh.latent_format > static_cast<uint8_t>(LatentFormat::Float16)) {
+        return {false, "Unknown latent format"};
+    }
+    if ((gh.grid0_channels % 4) != 0 || (gh.grid1_channels % 4) != 0) {
         return {false, "grid0_channels and grid1_channels must be multiples of 4"};
     }
-    const uint32_t in_dim = asset.grid_header.grid0_channels +
-                            asset.grid_header.grid1_channels +
-                            asset.grid_header.pos_encoding_dims;
+    if (gh.grid0_scale_log2 > kMaxGridScaleLog2 || gh.grid1_scale_log2 > kMaxGridScaleLog2) {
+        return {false, "grid scale_log2 out of range [0..12]"};
+    }
+    const uint32_t in_dim = gh.grid0_channels + gh.grid1_channels + gh.pos_encoding_dims;
     if (in_dim == 0 || in_dim > kMaxInDim || (in_dim % 16) != 0) {
         return {false, "Total MLP input dim (G0+G1+Pos) must be a multiple of 16 in [16..48]"};
     }
     for (const auto& t : asset.textures) {
-        if (t.channel_count == 0 ||
+        if (t.channel_count == 0 || t.channel_count > 4 ||
             static_cast<uint32_t>(t.first_channel) + t.channel_count > asset.header.num_channels) {
-            return {false, "Texture channel slice exceeds num_channels"};
+            return {false, "Texture channel slice must hold 1..4 channels inside num_channels"};
+        }
+        if (t.color_space > static_cast<uint8_t>(ColorSpace::HDR_Log) ||
+            t.desktop_format > static_cast<uint8_t>(DesktopFormat::BC7) ||
+            t.arm_format > static_cast<uint8_t>(ArmFormat::ASTC_6x6)) {
+            return {false, "Texture has an unknown color space or block format"};
         }
     }
+    const uint64_t latent_elem = (static_cast<LatentFormat>(gh.latent_format) == LatentFormat::Float16) ? 2u : 1u;
     for (const auto& m : asset.mip_grids) {
-        if (static_cast<size_t>(m.g0_byte_offset) + m.g0_byte_size > asset.latent_data.size() ||
-            static_cast<size_t>(m.g1_byte_offset) + m.g1_byte_size > asset.latent_data.size()) {
+        if (m.g0_width == 0 || m.g0_height == 0 || m.g1_width == 0 || m.g1_height == 0 ||
+            m.g0_width > kMaxTextureDim || m.g0_height > kMaxTextureDim ||
+            m.g1_width > kMaxTextureDim || m.g1_height > kMaxTextureDim) {
+            return {false, "Mip grid dimensions out of range [1..65536]"};
+        }
+        const uint64_t g0_need = static_cast<uint64_t>(m.g0_width) * m.g0_height * gh.grid0_channels * latent_elem;
+        const uint64_t g1_need = static_cast<uint64_t>(m.g1_width) * m.g1_height * gh.grid1_channels * latent_elem;
+        if (g0_need > m.g0_byte_size || g1_need > m.g1_byte_size) {
+            return {false, "Mip grid byte size is smaller than width x height x channels"};
+        }
+        if (!rangeFits(m.g0_byte_offset, m.g0_byte_size, asset.latent_data.size()) ||
+            !rangeFits(m.g1_byte_offset, m.g1_byte_size, asset.latent_data.size())) {
             return {false, "Mip grid byte range exceeds latent_data size"};
+        }
+        if ((m.g0_byte_offset % latent_elem) != 0 || (m.g1_byte_offset % latent_elem) != 0) {
+            return {false, "Mip grid byte offset is not aligned to the latent element size"};
         }
     }
     for (const auto& mlp : asset.mlp_headers) {
         if (mlp.num_layers == 0 || mlp.num_layers > kMaxLayers) {
             return {false, "MLP num_layers out of range [1..4]"};
+        }
+        if (mlp.weight_format > static_cast<uint8_t>(WeightFormat::Float16) ||
+            mlp.activation > static_cast<uint8_t>(ActivationType::LeakyReLU)) {
+            return {false, "MLP has an unknown weight format or activation"};
         }
         if (mlp.layer_dims[0] != in_dim) {
             return {false, "MLP input layer dim mismatch with grid + pos dims"};
@@ -128,8 +207,40 @@ IoResult validateAsset(const CntcAsset& asset) {
         if (mlp.layer_dims[mlp.num_layers] != kMaxOutDim) {
             return {false, "MLP output layer dim must be padded to 16"};
         }
-        if (static_cast<size_t>(mlp.data_offset) + mlp.data_size > asset.mlp_payload.size()) {
+        for (uint32_t l = 1; l < mlp.num_layers; ++l) {
+            if (mlp.layer_dims[l] == 0 || mlp.layer_dims[l] > kMaxHiddenDim) {
+                return {false, "MLP hidden layer dim out of range [1..64]"};
+            }
+        }
+        if (!rangeFits(mlp.data_offset, mlp.data_size, asset.mlp_payload.size())) {
             return {false, "MLP payload range exceeds mlp_payload buffer"};
+        }
+        if ((mlp.data_offset % 4u) != 0 || mlp.data_size < kMaxLayers * sizeof(CntcLayerMeta)) {
+            return {false, "MLP data block is misaligned or too small for its layer table"};
+        }
+        CntcLayerMeta metas[kMaxLayers]{};
+        std::memcpy(metas, asset.mlp_payload.data() + mlp.data_offset, sizeof(metas));
+        const uint64_t w_elem = (static_cast<WeightFormat>(mlp.weight_format) == WeightFormat::Float16) ? 2u : 1u;
+        for (uint32_t l = 0; l < mlp.num_layers; ++l) {
+            const uint64_t in_d = mlp.layer_dims[l];
+            const uint64_t out_d = mlp.layer_dims[l + 1];
+            const auto& meta = metas[l];
+            if (!rangeFits(meta.weights_offset, in_d * out_d * w_elem, mlp.data_size) ||
+                !rangeFits(meta.scales_offset, out_d * sizeof(float), mlp.data_size) ||
+                !rangeFits(meta.biases_offset, out_d * sizeof(float), mlp.data_size)) {
+                return {false, "MLP layer weights/scales/biases exceed the MLP data block"};
+            }
+            if ((meta.weights_offset % w_elem) != 0 || (meta.scales_offset % 4u) != 0 ||
+                (meta.biases_offset % 4u) != 0) {
+                return {false, "MLP layer data is misaligned"};
+            }
+        }
+    }
+    for (const auto& c : asset.extra_chunks) {
+        if (c.fourcc == kChunkBch7) {
+            if (auto res = validateBc7HintsChunk(asset, c); !res) {
+                return res;
+            }
         }
     }
     return {true, {}};
@@ -386,23 +497,29 @@ IoResult serializeAsset(const CntcAsset& asset, std::vector<uint8_t>& out_bytes)
     }
     hdr.total_file_size = alignUp64(cursor, kSectionAlign);
 
-    // Compute CRC32 over header (with crc=0) + chunk table
-    uint32_t crc = computeCrc32(&hdr, sizeof(hdr), 0);
-    crc = computeCrc32(table.data(), table.size() * sizeof(CntcChunkEntry), crc);
-    hdr.header_crc32 = crc;
-
+    // Payload first (its CRC32 goes into the header), then header CRC32 over header + chunk table.
     out_bytes.assign(static_cast<size_t>(hdr.total_file_size), 0);
-    std::memcpy(out_bytes.data(), &hdr, sizeof(hdr));
-    std::memcpy(out_bytes.data() + hdr.chunk_table_offset, table.data(), table.size() * sizeof(CntcChunkEntry));
     for (size_t i = 0; i < chunks.size(); ++i) {
         if (!stored_payloads[i].empty()) {
             std::memcpy(out_bytes.data() + table[i].offset, stored_payloads[i].data(), stored_payloads[i].size());
         }
     }
+    const size_t payload_begin = static_cast<size_t>(hdr.chunk_table_offset + table.size() * sizeof(CntcChunkEntry));
+    hdr.flags |= kFileFlagPayloadCrc32;
+    hdr.payload_crc32 = computeCrc32(out_bytes.data() + payload_begin, out_bytes.size() - payload_begin, 0);
+
+    uint32_t crc = computeCrc32(&hdr, sizeof(hdr), 0);
+    crc = computeCrc32(table.data(), table.size() * sizeof(CntcChunkEntry), crc);
+    hdr.header_crc32 = crc;
+
+    std::memcpy(out_bytes.data(), &hdr, sizeof(hdr));
+    std::memcpy(out_bytes.data() + hdr.chunk_table_offset, table.data(), table.size() * sizeof(CntcChunkEntry));
     return {true, {}};
 }
 
-IoResult deserializeAsset(const uint8_t* data, size_t size, CntcAsset& out_asset) {
+namespace {
+
+IoResult deserializeAssetImpl(const uint8_t* data, size_t size, CntcAsset& out_asset) {
     if (!data || size < sizeof(CntcFileHeader)) {
         return {false, "Buffer too small for CntcFileHeader"};
     }
@@ -419,8 +536,11 @@ IoResult deserializeAsset(const uint8_t* data, size_t size, CntcAsset& out_asset
         return {false, "Truncated CNTC buffer (total_file_size > buffer size)"};
     }
 
+    if (hdr.num_chunks > kMaxChunks) {
+        return {false, "Too many chunks in CNTC file"};
+    }
     const uint64_t table_bytes = static_cast<uint64_t>(hdr.num_chunks) * sizeof(CntcChunkEntry);
-    if (hdr.chunk_table_offset + table_bytes > size) {
+    if (!rangeFits(hdr.chunk_table_offset, table_bytes, size)) {
         return {false, "Chunk table exceeds buffer size"};
     }
 
@@ -435,6 +555,18 @@ IoResult deserializeAsset(const uint8_t* data, size_t size, CntcAsset& out_asset
     if (expected_crc != hdr.header_crc32) {
         return {false, "CNTC header CRC32 mismatch"};
     }
+    if ((hdr.flags & kFileFlagPayloadCrc32) != 0u) {
+        // Files written before format 1.1 carry no payload CRC and are still accepted.
+        const uint64_t payload_begin = hdr.chunk_table_offset + table_bytes;
+        if (payload_begin > hdr.total_file_size) {
+            return {false, "CNTC payload range is invalid"};
+        }
+        const uint32_t payload_crc = computeCrc32(data + payload_begin,
+                                                  static_cast<size_t>(hdr.total_file_size - payload_begin), 0);
+        if (payload_crc != hdr.payload_crc32) {
+            return {false, "CNTC payload CRC32 mismatch (latents, weights or optional chunks are corrupted)"};
+        }
+    }
 
     CntcAsset asset{};
     asset.header = hdr;
@@ -442,13 +574,17 @@ IoResult deserializeAsset(const uint8_t* data, size_t size, CntcAsset& out_asset
     bool has_meta = false, has_grid = false, has_mlpt = false, has_latn = false;
     std::vector<uint8_t> decomp_buf;
     for (const auto& entry : table) {
-        if (entry.offset + entry.compressed_size > size) {
+        if (!rangeFits(entry.offset, entry.compressed_size, size)) {
             return {false, "Chunk data out of bounds"};
         }
         const uint8_t* cptr = data + entry.offset;
         size_t csize = static_cast<size_t>(entry.compressed_size);
 
         if ((entry.flags & kChunkFlagCompressed) != 0u) {
+            // The LZ77 format expands at most ~255x per input byte: anything larger is forged.
+            if (entry.uncompressed_size > entry.compressed_size * kMaxLzExpansion + 64u) {
+                return {false, "Compressed chunk declares an impossible uncompressed size"};
+            }
             if (!decompressChunkLzMit(cptr, csize, static_cast<size_t>(entry.uncompressed_size), decomp_buf)) {
                 return {false, "Failed to decompress CNTC LZ77 chunk"};
             }
@@ -515,36 +651,77 @@ IoResult deserializeAsset(const uint8_t* data, size_t size, CntcAsset& out_asset
     return {true, {}};
 }
 
+} // namespace
+
+IoResult deserializeAsset(const uint8_t* data, size_t size, CntcAsset& out_asset) {
+    try {
+        return deserializeAssetImpl(data, size, out_asset);
+    } catch (const std::bad_alloc&) {
+        return {false, "Out of memory while reading CNTC data"};
+    }
+}
+
+std::string pathToUtf8(const std::filesystem::path& path) {
+    const auto u8 = path.u8string();
+    return std::string(reinterpret_cast<const char*>(u8.data()), u8.size());
+}
+
+std::filesystem::path pathFromUtf8(std::string_view utf8) {
+    return std::filesystem::path(std::u8string(utf8.begin(), utf8.end()));
+}
+
+IoResult readFileBytes(const std::filesystem::path& path, std::vector<uint8_t>& out_bytes) {
+    std::ifstream ifs(path, std::ios::binary | std::ios::ate);
+    if (!ifs) {
+        return {false, "Failed to open file: " + pathToUtf8(path)};
+    }
+    const auto sz = ifs.tellg();
+    if (sz < 0) {
+        return {false, "Failed to read the size of: " + pathToUtf8(path)};
+    }
+    try {
+        out_bytes.resize(static_cast<size_t>(sz));
+    } catch (const std::bad_alloc&) {
+        return {false, "Out of memory while reading: " + pathToUtf8(path)};
+    }
+    ifs.seekg(0, std::ios::beg);
+    if (sz > 0) {
+        ifs.read(reinterpret_cast<char*>(out_bytes.data()), sz);
+    }
+    if (!ifs.good() && !(sz == 0 && ifs.eof())) {
+        return {false, "Failed reading file: " + pathToUtf8(path)};
+    }
+    return {true, {}};
+}
+
+IoResult writeFileBytes(const std::filesystem::path& path, const void* data, size_t size) {
+    std::ofstream ofs(path, std::ios::binary | std::ios::trunc);
+    if (!ofs) {
+        return {false, "Failed to open output file for writing: " + pathToUtf8(path)};
+    }
+    ofs.write(static_cast<const char*>(data), static_cast<std::streamsize>(size));
+    ofs.close();
+    if (!ofs) {
+        return {false, "Failed writing bytes to: " + pathToUtf8(path)};
+    }
+    return {true, {}};
+}
+
 IoResult saveAssetToFile(const CntcAsset& asset, const std::filesystem::path& path) {
     std::vector<uint8_t> bytes;
     if (auto res = serializeAsset(asset, bytes); !res) {
         return res;
     }
-    std::ofstream ofs(path, std::ios::binary | std::ios::trunc);
-    if (!ofs) {
-        return {false, "Failed to open output file for writing: " + path.string()};
-    }
-    ofs.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
-    if (!ofs.good()) {
-        return {false, "Failed writing bytes to: " + path.string()};
-    }
-    return {true, {}};
+    return writeFileBytes(path, bytes.data(), bytes.size());
 }
 
 IoResult loadAssetFromFile(const std::filesystem::path& path, CntcAsset& out_asset) {
-    std::ifstream ifs(path, std::ios::binary | std::ios::ate);
-    if (!ifs) {
-        return {false, "Failed to open CNTC file: " + path.string()};
+    std::vector<uint8_t> bytes;
+    if (auto res = readFileBytes(path, bytes); !res) {
+        return res;
     }
-    const auto sz = ifs.tellg();
-    if (sz <= 0) {
-        return {false, "Empty CNTC file: " + path.string()};
-    }
-    std::vector<uint8_t> bytes(static_cast<size_t>(sz));
-    ifs.seekg(0, std::ios::beg);
-    ifs.read(reinterpret_cast<char*>(bytes.data()), sz);
-    if (!ifs.good()) {
-        return {false, "Failed reading CNTC file: " + path.string()};
+    if (bytes.empty()) {
+        return {false, "Empty CNTC file: " + pathToUtf8(path)};
     }
     return deserializeAsset(bytes.data(), bytes.size(), out_asset);
 }

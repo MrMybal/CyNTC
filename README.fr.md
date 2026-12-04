@@ -107,7 +107,7 @@ CyNTC utilise la [licence MIT](LICENSE). Les copyrights et attributions tierces 
 | Bibliothèque · sources | Licence · texte | Utilisation / périmètre |
 | --- | --- | --- |
 | [nlohmann/json 3.11.3](https://github.com/nlohmann/json/tree/v3.11.3) | [MIT](licenses/nlohmann-json.txt) | Configuration de l’encodeur et rapports JSON |
-| [stb](https://github.com/nothings/stb) | [MIT ou domaine public](licenses/stb.txt) | Lecture/écriture d’images ; CMake sélectionne la branche officielle `master` |
+| [stb](https://github.com/nothings/stb) | [MIT ou domaine public](licenses/stb.txt) | Lecture/écriture d’images ; CMake fixe le commit `6b5799b` |
 | [TinyEXR 1.0.9](https://github.com/syoyo/tinyexr/tree/v1.0.9) | [BSD-3-Clause et notice OpenEXR incluse](licenses/tinyexr-openexr.txt) | Entrées/sorties EXR ; utilise le zlib de stb dans cette compilation |
 | [Vulkan-Headers 1.4.309](https://github.com/KhronosGroup/Vulkan-Headers/tree/v1.4.309) | [Apache-2.0 / MIT selon le fichier](licenses/vulkan-headers.txt) | En-têtes GPU facultatifs |
 | [volk 1.4.309.0](https://github.com/zeux/volk/tree/vulkan-sdk-1.4.309.0) | [MIT](licenses/volk.txt) | Chargement des fonctions GPU facultatif |

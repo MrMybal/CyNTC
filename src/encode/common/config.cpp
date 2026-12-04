@@ -1,56 +1,105 @@
 #include <cyntc/encode/config.hpp>
 
+#include <cyntc/core/container.hpp>
+
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
 #include <fstream>
+#include <stdexcept>
 
 namespace cyntc {
 
-namespace {
-
-ColorSpace parseColorSpace(const std::string& s) {
-    if (s == "sRGB" || s == "srgb") return ColorSpace::SRGB;
+std::optional<ColorSpace> parseColorSpace(std::string_view s) {
+    if (s == "Linear" || s == "linear") return ColorSpace::Linear;
+    if (s == "sRGB" || s == "srgb" || s == "SRGB") return ColorSpace::SRGB;
     if (s == "NormalXY" || s == "normalxy" || s == "normal") return ColorSpace::NormalXY;
     if (s == "HDR_Log" || s == "hdr_log" || s == "hdr") return ColorSpace::HDR_Log;
-    return ColorSpace::Linear;
+    return std::nullopt;
 }
 
-DesktopFormat parseDesktopFormat(const std::string& s) {
+std::optional<DesktopFormat> parseDesktopFormat(std::string_view s) {
+    if (s == "None" || s == "none") return DesktopFormat::None;
     if (s == "BC1" || s == "bc1") return DesktopFormat::BC1;
     if (s == "BC3" || s == "bc3") return DesktopFormat::BC3;
     if (s == "BC4" || s == "bc4") return DesktopFormat::BC4;
     if (s == "BC5" || s == "bc5") return DesktopFormat::BC5;
     if (s == "BC6H" || s == "bc6h") return DesktopFormat::BC6H;
     if (s == "BC7" || s == "bc7") return DesktopFormat::BC7;
-    return DesktopFormat::None;
+    return std::nullopt;
 }
 
-ArmFormat parseArmFormat(const std::string& s) {
+std::optional<ArmFormat> parseArmFormat(std::string_view s) {
+    if (s == "None" || s == "none") return ArmFormat::None;
     if (s == "ASTC_4x4" || s == "astc_4x4") return ArmFormat::ASTC_4x4;
     if (s == "ASTC_6x6" || s == "astc_6x6") return ArmFormat::ASTC_6x6;
-    return ArmFormat::None;
+    return std::nullopt;
 }
 
-MlpProfile parseProfile(const std::string& s) {
+std::optional<MlpProfile> parseMlpProfile(std::string_view s) {
     if (s == "Tiny32" || s == "tiny32" || s == "tiny") return MlpProfile::Tiny32;
     if (s == "Standard48" || s == "standard48") return MlpProfile::Standard48;
     if (s == "Standard64" || s == "standard64" || s == "standard") return MlpProfile::Standard64;
     if (s == "Deep64" || s == "deep64" || s == "deep") return MlpProfile::Deep64;
-    return MlpProfile::Tiny32;
+    return std::nullopt;
 }
 
-QualityPreset parsePreset(const std::string& s) {
+std::optional<QualityPreset> parseQualityPreset(std::string_view s) {
     if (s == "fast") return QualityPreset::Fast;
+    if (s == "balanced") return QualityPreset::Balanced;
     if (s == "high") return QualityPreset::High;
     if (s == "compact" || s == "game_balanced" || s == "gamebalanced") return QualityPreset::Compact;
-    return QualityPreset::Balanced;
+    return std::nullopt;
 }
 
-EncodeBackend parseBackend(const std::string& s) {
+std::optional<EncodeBackend> parseEncodeBackend(std::string_view s) {
+    if (s == "auto") return EncodeBackend::Auto;
     if (s == "gpu") return EncodeBackend::Gpu;
     if (s == "cpu") return EncodeBackend::Cpu;
-    return EncodeBackend::Auto;
+    return std::nullopt;
+}
+
+std::optional<LatentFormat> parseLatentFormat(std::string_view s) {
+    if (s == "INT8" || s == "int8") return LatentFormat::Int8Snorm;
+    if (s == "FP16" || s == "fp16") return LatentFormat::Float16;
+    return std::nullopt;
+}
+
+std::optional<WeightFormat> parseWeightFormat(std::string_view s) {
+    if (s == "INT8" || s == "int8") return WeightFormat::Int8PerRow;
+    if (s == "FP16" || s == "fp16") return WeightFormat::Float16;
+    return std::nullopt;
+}
+
+std::optional<ActivationType> parseActivation(std::string_view s) {
+    if (s == "hardswish" || s == "HardSwish") return ActivationType::HardSwish;
+    if (s == "leakyrelu" || s == "LeakyReLU") return ActivationType::LeakyReLU;
+    return std::nullopt;
+}
+
+namespace {
+
+// Unknown enum strings and negative/fractional numbers are errors, never silent defaults.
+template <typename T>
+T requireEnum(const nlohmann::json& j, const char* key, std::optional<T> (*parse)(std::string_view)) {
+    const auto s = j.at(key).get<std::string>();
+    const auto v = parse(s);
+    if (!v) throw std::invalid_argument(std::string("unknown value '") + s + "' for \"" + key + "\"");
+    return *v;
+}
+
+uint32_t requireUint(const nlohmann::json& j, const char* key) {
+    const auto& v = j.at(key);
+    if (!v.is_number_unsigned() || v.get<uint64_t>() > UINT32_MAX) {
+        throw std::invalid_argument(std::string("\"") + key + "\" must be an unsigned 32-bit integer");
+    }
+    return v.get<uint32_t>();
+}
+
+float requireFloat(const nlohmann::json& j, const char* key) {
+    const auto& v = j.at(key);
+    if (!v.is_number()) throw std::invalid_argument(std::string("\"") + key + "\" must be a number");
+    return v.get<float>();
 }
 
 } // namespace
@@ -112,49 +161,51 @@ void resolveEncodeConfigDefaults(EncodeConfig& cfg, uint32_t total_channels) {
 bool loadEncodeConfigJson(const std::filesystem::path& path, EncodeConfig& out_cfg, std::string& out_error) {
     std::ifstream ifs(path);
     if (!ifs) {
-        out_error = "Failed to open config JSON: " + path.string();
+        out_error = "Failed to open config JSON: " + pathToUtf8(path);
         return false;
     }
     try {
         nlohmann::json j;
         ifs >> j;
-        if (j.contains("backend")) out_cfg.backend = parseBackend(j["backend"].get<std::string>());
-        if (j.contains("preset")) out_cfg.preset = parsePreset(j["preset"].get<std::string>());
-        if (j.contains("profile")) out_cfg.profile = parseProfile(j["profile"].get<std::string>());
-        if (j.contains("latent_format")) {
-            const auto s = j["latent_format"].get<std::string>();
-            out_cfg.latent_format = (s == "FP16" || s == "fp16") ? LatentFormat::Float16 : LatentFormat::Int8Snorm;
-        }
-        if (j.contains("weight_format")) {
-            const auto s = j["weight_format"].get<std::string>();
-            out_cfg.weight_format = (s == "FP16" || s == "fp16") ? WeightFormat::Float16 : WeightFormat::Int8PerRow;
-        }
-        if (j.contains("grid0_channels")) out_cfg.grid0_channels = j["grid0_channels"].get<uint32_t>();
-        if (j.contains("grid1_channels")) out_cfg.grid1_channels = j["grid1_channels"].get<uint32_t>();
-        if (j.contains("grid0_scale_log2")) out_cfg.grid0_scale_log2 = j["grid0_scale_log2"].get<uint32_t>();
-        if (j.contains("grid1_scale_log2")) out_cfg.grid1_scale_log2 = j["grid1_scale_log2"].get<uint32_t>();
-        if (j.contains("pos_encoding_dims")) out_cfg.pos_encoding_dims = j["pos_encoding_dims"].get<uint32_t>();
-        if (j.contains("mlp_id")) out_cfg.mlp_id = j["mlp_id"].get<uint32_t>();
-        if (j.contains("max_mips")) out_cfg.max_mips = j["max_mips"].get<uint32_t>();
+        if (j.contains("backend")) out_cfg.backend = requireEnum(j, "backend", parseEncodeBackend);
+        if (j.contains("preset")) out_cfg.preset = requireEnum(j, "preset", parseQualityPreset);
+        if (j.contains("profile")) out_cfg.profile = requireEnum(j, "profile", parseMlpProfile);
+        if (j.contains("latent_format")) out_cfg.latent_format = requireEnum(j, "latent_format", parseLatentFormat);
+        if (j.contains("weight_format")) out_cfg.weight_format = requireEnum(j, "weight_format", parseWeightFormat);
+        if (j.contains("activation")) out_cfg.activation = requireEnum(j, "activation", parseActivation);
+        if (j.contains("grid0_channels")) out_cfg.grid0_channels = requireUint(j, "grid0_channels");
+        if (j.contains("grid1_channels")) out_cfg.grid1_channels = requireUint(j, "grid1_channels");
+        if (j.contains("grid0_scale_log2")) out_cfg.grid0_scale_log2 = requireUint(j, "grid0_scale_log2");
+        if (j.contains("grid1_scale_log2")) out_cfg.grid1_scale_log2 = requireUint(j, "grid1_scale_log2");
+        if (j.contains("pos_encoding_dims")) out_cfg.pos_encoding_dims = requireUint(j, "pos_encoding_dims");
+        if (j.contains("mlp_id")) out_cfg.mlp_id = requireUint(j, "mlp_id");
+        if (j.contains("generate_mipmaps")) out_cfg.generate_mipmaps = j["generate_mipmaps"].get<bool>();
+        if (j.contains("max_mips")) out_cfg.max_mips = requireUint(j, "max_mips");
         if (j.contains("generate_bc7_hints")) out_cfg.generate_bc7_hints = j["generate_bc7_hints"].get<bool>();
         if (j.contains("compress_chunks")) out_cfg.compress_chunks = j["compress_chunks"].get<bool>();
-        if (j.contains("num_steps")) out_cfg.num_steps = j["num_steps"].get<uint32_t>();
-        if (j.contains("batch_size")) out_cfg.batch_size = j["batch_size"].get<uint32_t>();
-        if (j.contains("lr_latent")) out_cfg.lr_latent = j["lr_latent"].get<float>();
-        if (j.contains("lr_mlp")) out_cfg.lr_mlp = j["lr_mlp"].get<float>();
-        if (j.contains("seed")) out_cfg.seed = j["seed"].get<uint32_t>();
+        if (j.contains("num_steps")) out_cfg.num_steps = requireUint(j, "num_steps");
+        if (j.contains("batch_size")) out_cfg.batch_size = requireUint(j, "batch_size");
+        if (j.contains("lr_latent")) out_cfg.lr_latent = requireFloat(j, "lr_latent");
+        if (j.contains("lr_mlp")) out_cfg.lr_mlp = requireFloat(j, "lr_mlp");
+        if (j.contains("qat_start_fraction")) out_cfg.qat_start_fraction = requireFloat(j, "qat_start_fraction");
+        if (j.contains("seed")) out_cfg.seed = requireUint(j, "seed");
+        if (j.contains("cpu_threads")) out_cfg.cpu_threads = requireUint(j, "cpu_threads");
 
-        if (j.contains("textures") && j["textures"].is_array()) {
+        if (j.contains("textures")) {
+            if (!j["textures"].is_array()) throw std::invalid_argument("\"textures\" must be an array");
             out_cfg.textures.clear();
             for (const auto& tj : j["textures"]) {
                 InputTextureSpec spec{};
                 if (tj.contains("name")) spec.name = tj["name"].get<std::string>();
-                if (tj.contains("path")) spec.file_path = tj["path"].get<std::string>();
-                if (tj.contains("channels")) spec.channel_count = tj["channels"].get<uint32_t>();
-                if (tj.contains("color_space")) spec.color_space = parseColorSpace(tj["color_space"].get<std::string>());
-                if (tj.contains("desktop_format")) spec.desktop_format = parseDesktopFormat(tj["desktop_format"].get<std::string>());
-                if (tj.contains("arm_format")) spec.arm_format = parseArmFormat(tj["arm_format"].get<std::string>());
-                if (tj.contains("loss_weight")) spec.loss_weight = tj["loss_weight"].get<float>();
+                if (tj.contains("path")) spec.file_path = pathFromUtf8(tj["path"].get<std::string>());
+                if (tj.contains("channels")) spec.channel_count = requireUint(tj, "channels");
+                if (tj.contains("color_space")) spec.color_space = requireEnum(tj, "color_space", parseColorSpace);
+                if (tj.contains("desktop_format")) spec.desktop_format = requireEnum(tj, "desktop_format", parseDesktopFormat);
+                if (tj.contains("arm_format")) spec.arm_format = requireEnum(tj, "arm_format", parseArmFormat);
+                if (tj.contains("loss_weight")) spec.loss_weight = requireFloat(tj, "loss_weight");
+                if (spec.channel_count == 0 || spec.channel_count > 4) {
+                    throw std::invalid_argument("texture \"channels\" must be in [1..4]");
+                }
                 out_cfg.textures.push_back(std::move(spec));
             }
         }

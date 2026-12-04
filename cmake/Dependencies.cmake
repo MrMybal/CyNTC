@@ -10,12 +10,13 @@ FetchContent_Declare(
     GIT_SHALLOW TRUE
 )
 
-# stb (MIT / Public Domain)
+# stb (MIT / Public Domain). stb has no release tags: pin an exact commit so every configure
+# fetches the same sources (a commit hash cannot be fetched shallowly).
 FetchContent_Declare(
     stb
     GIT_REPOSITORY https://github.com/nothings/stb.git
-    GIT_TAG master
-    GIT_SHALLOW TRUE
+    GIT_TAG 6b5799bae8a1fe3792691ef4b72ae26434c3e799
+    GIT_SHALLOW FALSE
 )
 
 # tinyexr (BSD-3-Clause)

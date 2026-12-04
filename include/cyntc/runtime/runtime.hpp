@@ -3,25 +3,32 @@
 #include <cyntc/core/bc7_hints.hpp>
 #include <cyntc/core/container.hpp>
 
+#include <cynnl/vk/allocator.hpp>
 #include <cynnl/vk/context.hpp>
 
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
 
 namespace cyntc::runtime {
 
+// Every flag below is "supported by the device AND enabled on the VkDevice AND not opted out in
+// RuntimeCreateInfo". Pipelines / images needing a feature that is not set here are never created.
 struct DeviceCapabilities {
     bool supports_fp16 = false;
     bool supports_dp4a = false;                   // VK_KHR_shader_integer_dot_product
     bool supports_coop_matrix = false;            // VK_KHR_cooperative_matrix (16x16x16 FP16, Wave32)
     bool supports_coop_vector = false;            // VK_NV_cooperative_vector
     bool supports_coop_vec_optimal_layout = false;// VK_COOPERATIVE_VECTOR_MATRIX_LAYOUT_INFERENCING_OPTIMAL_NV
-    bool supports_astc_hw = false;                // Native hardware ASTC LDR sampling (ARM64 Mali/Adreno/Apple)
+    bool supports_bc_textures = false;            // textureCompressionBC enabled: BC1..BC7 VkImages (Mode B/C)
+    bool supports_astc_ldr_textures = false;      // textureCompressionASTC_LDR enabled: ASTC VkImages (Mode C)
+    bool supports_astc_hw = false;                // ASTC LDR enabled AND sampleable (ARM64 Mali/Adreno/Apple)
     bool supports_subgroup_size_control = false;
     bool supports_float32_atomic_add = false;     // VK_EXT_shader_atomic_float
     bool coop_matrix_use_wave32_control = false;
+    bool enabled_features_known = false;          // true when RuntimeCreateInfo::enabled_feature_chain was given
     uint32_t subgroup_size = 32;
     uint32_t min_subgroup_size = 32;
     uint32_t max_subgroup_size = 32;
@@ -38,9 +45,10 @@ struct RuntimeCreateInfo {
     uint32_t compute_queue_family = 0;
     // What the host REALLY enabled on `device` (CyNNL >= 0.3): the feature chain exactly as passed to
     // VkDeviceCreateInfo::pNext and the enabled device extensions. When set, every capability
-    // (DP4a, CoopMat, CoopVec, float atomics, FP16...) is the intersection of supported AND enabled,
-    // so pipelines needing a feature that was not enabled are never created. Only read during init().
-    // cynnl::vk::queryDeviceRequirements() lists what to enable (see queryRuntimeDeviceRequirements).
+    // (DP4a, CoopMat, CoopVec, float atomics, FP16, textureCompressionBC / ASTC_LDR...) is the
+    // intersection of supported AND enabled, so pipelines and images needing a feature that was not
+    // enabled are never created. Only read during init().
+    // queryRuntimeDeviceRequirements() lists what to enable.
     const void* enabled_feature_chain = nullptr;
     const char* const* enabled_extension_names = nullptr;
     uint32_t enabled_extension_count = 0;
@@ -50,23 +58,34 @@ struct RuntimeCreateInfo {
     bool enable_coop_vector = false;
     bool enable_subgroup_size_control = false;
     bool enable_buffer_device_address = false;
+    // Opt-outs for hosts that do NOT pass enabled_feature_chain (the runtime then cannot know what was
+    // enabled and assumes every supported feature was): clear the features that were not enabled on
+    // the VkDevice. With a chain they are still ANDed with the chain (true = no opt-out).
+    bool enable_dp4a = true;                          // shaderIntegerDotProduct
+    bool enable_texture_compression_bc = true;        // VkPhysicalDeviceFeatures::textureCompressionBC
+    bool enable_texture_compression_astc_ldr = true;  // VkPhysicalDeviceFeatures::textureCompressionASTC_LDR
 };
 
 struct GpuBuffer {
     VkBuffer buffer = VK_NULL_HANDLE;
+    // Dedicated buffers (createBuffer): the buffer's own memory, bound at offset 0 (vkMapMemory-able).
+    // Sub-allocated buffers (createSuballocatedBuffer, every GpuAsset buffer): the SHARED
+    // DeviceAllocator block; never vkFreeMemory / vkMapMemory it, use allocation.mapped instead.
     VkDeviceMemory memory = VK_NULL_HANDLE;
     VkDeviceSize size = 0;
     VkDeviceAddress device_address = 0;
+    cynnl::vk::DeviceAllocation allocation{}; // valid() only for sub-allocated buffers
 };
 
 struct GpuCompressedImage {
     VkImage image = VK_NULL_HANDLE;
-    VkDeviceMemory memory = VK_NULL_HANDLE;
+    VkDeviceMemory memory = VK_NULL_HANDLE;   // shared DeviceAllocator block (see allocation)
     VkImageView view = VK_NULL_HANDLE;
     VkFormat format = VK_FORMAT_UNDEFINED;
     uint32_t width = 0;
     uint32_t height = 0;
     uint32_t mip_levels = 0;
+    cynnl::vk::DeviceAllocation allocation{};
 };
 
 struct GpuAsset {
@@ -95,6 +114,7 @@ struct GpuAsset {
     uint32_t num_mips = 0;
     bool has_bc7_hints = false;
     bool coopvec_optimal_layout = false;
+    bool coopvec_compatible = false;     // every padded hidden width in {16, 32, 64} (Mode A CoopVec shader)
     std::vector<CntcTextureDesc> textures;
     Bc7HintsTable bc7_hints_table;
 };
@@ -116,10 +136,13 @@ cynnl::Result<cynnl::vk::DeviceRequirements> queryRuntimeDeviceRequirements(
     const cynnl::vk::DeviceRequirementsRequest& request = {},
     PFN_vkGetInstanceProcAddr get_instance_proc_addr = nullptr);
 
-// Engine-agnostic Vulkan 1.3 runtime handle backed by cynnl::vk::VkContext (never owns VkDevice or VkInstance)
+// Engine-agnostic Vulkan 1.3 runtime handle backed by cynnl::vk::VkContext (never owns VkDevice or VkInstance).
+// Every function reporting `bool` checks each VkResult and writes a description to `out_error` on
+// failure. Not thread-safe (the host queue / command pool passed in must be externally synchronized).
+// Destroy every GpuAsset / buffer / image created here before shutdown().
 class VulkanRuntime {
 public:
-    VulkanRuntime() = default;
+    VulkanRuntime();
     ~VulkanRuntime();
 
     VulkanRuntime(const VulkanRuntime&) = delete;
@@ -134,23 +157,46 @@ public:
     const VolkDeviceTable& vk() const noexcept { return cynnl_ctx_->table(); }
     const cynnl::vk::VkContext& cynnlContext() const noexcept { return *cynnl_ctx_; }
     const DeviceCapabilities& capabilities() const noexcept { return caps_; }
+    // Block sub-allocator used for every GpuAsset buffer, compressed image and internal scratch buffer.
+    cynnl::vk::DeviceAllocator& deviceAllocator() const noexcept;
 
+    // Dedicated allocation (one vkAllocateMemory): `memory` can be mapped with vkMapMemory at offset 0.
     bool createBuffer(
         VkDeviceSize size,
         VkBufferUsageFlags usage,
         VkMemoryPropertyFlags mem_flags,
-        GpuBuffer& out_buf) const;
-    void destroyBuffer(GpuBuffer& buf) const;
+        GpuBuffer& out_buf,
+        std::string* out_error = nullptr) const;
+    // Sub-allocated from deviceAllocator() (no vkAllocateMemory per buffer). `required_flags` must be
+    // present, `preferred_flags` are preferred. Host-visible buffers are persistently mapped:
+    // allocation.mapped (flush/invalidate through deviceAllocator() for non-coherent memory).
+    // Buffers with VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT are aligned to at least 64 bytes.
+    bool createSuballocatedBuffer(
+        VkDeviceSize size,
+        VkBufferUsageFlags usage,
+        VkMemoryPropertyFlags required_flags,
+        GpuBuffer& out_buf,
+        std::string* out_error = nullptr,
+        VkMemoryPropertyFlags preferred_flags = 0) const;
+    void destroyBuffer(GpuBuffer& buf) const; // handles both kinds
 
+    // Fails cleanly (false + out_error) when `format` is a BCn / ASTC format whose
+    // textureCompressionBC / textureCompressionASTC_LDR feature is not enabled (see isFormatUsable).
     bool createCompressedImage(
         uint32_t width,
         uint32_t height,
         uint32_t mip_levels,
         VkFormat format,
         VkImageUsageFlags usage,
-        GpuCompressedImage& out_img) const;
+        GpuCompressedImage& out_img,
+        std::string* out_error = nullptr) const;
     void destroyCompressedImage(GpuCompressedImage& img) const;
+    // True when images of `format` may be created on this device (feature enabled + format supported).
+    bool isFormatUsable(VkFormat format, std::string* out_reason = nullptr) const;
 
+    // Validates the asset (cyntc::validateAsset + bounds of every offset/size used for the GPU upload
+    // and by the decode shaders), then uploads it with one staging copy; waits for this submission's
+    // fence only (no vkQueueWaitIdle). Malformed assets return false + out_error.
     bool uploadAsset(
         const CntcAsset& asset,
         VkQueue transfer_queue,
@@ -161,8 +207,10 @@ public:
     void destroyAsset(GpuAsset& gpu_asset) const;
 
 private:
+    struct Impl;
     std::optional<cynnl::vk::VkContext> cynnl_ctx_;
     DeviceCapabilities caps_{};
+    std::unique_ptr<Impl> impl_;
 };
 
 } // namespace cyntc::runtime

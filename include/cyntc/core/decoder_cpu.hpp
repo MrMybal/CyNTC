@@ -26,8 +26,10 @@ void sampleLatentGrids(
     float v,
     float* out_input_vec) noexcept;
 
-// Evaluate a single pixel through the NTC pipeline (returns raw [0..1]-normalized network channels
-// and optionally applies per-texture channel_scale/channel_bias de-normalization)
+// Evaluate a single pixel through the NTC pipeline. With apply_denorm = false it returns the raw
+// [0..1]-normalized network channels; with apply_denorm = true it applies each texture's
+// channel_scale/channel_bias and, for HDR_Log textures, logToHdr() (linear HDR, like Modes A/B/C).
+// The asset must have passed validateAsset() (deserializeAsset() and the encoders guarantee it).
 void decodePixelCpu(
     const CntcAsset& asset,
     uint32_t mip,

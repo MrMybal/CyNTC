@@ -84,13 +84,17 @@ void sampleGridBilinear(
     }
 }
 
+// Back from the normalized training domain: channel * scale + bias, then linear HDR for HDR_Log
+// textures (same as Modes A/B/C on the GPU).
 void applyChannelDenorm(const CntcAsset& asset, float* channels) noexcept {
     const uint32_t nc = asset.header.num_channels;
     for (const auto& t : asset.textures) {
+        const bool hdr = (static_cast<ColorSpace>(t.color_space) == ColorSpace::HDR_Log);
         for (uint32_t lc = 0; lc < t.channel_count && lc < 4u; ++lc) {
             const uint32_t gc = t.first_channel + lc;
             if (gc < nc) {
-                channels[gc] = channels[gc] * t.channel_scale[lc] + t.channel_bias[lc];
+                const float v = channels[gc] * t.channel_scale[lc] + t.channel_bias[lc];
+                channels[gc] = hdr ? logToHdr(v) : v;
             }
         }
     }

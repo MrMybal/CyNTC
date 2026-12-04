@@ -70,4 +70,42 @@ TEST_CASE("GPU Vulkan/Slang encoder convergence parity with CPU encoder") {
     // CPU and GPU should converge within ~2.0 dB of each other on the exact same hyperparameters
     CHECK(std::fabs(cpu_rep.mip0_metrics_fp32.psnr_db - gpu_rep.mip0_metrics_fp32.psnr_db) < 2.5);
     CHECK(cpu_rep.cntc_size_bytes == gpu_rep.cntc_size_bytes);
+    // Last-step batch loss (reduced on the GPU from the per-workgroup slots): same order as the CPU's.
+    CHECK(std::isfinite(gpu_rep.final_loss));
+    CHECK(gpu_rep.final_loss > 0.0);
+    CHECK(gpu_rep.final_loss < 4.0 * cpu_rep.final_loss + 1e-6);
+}
+
+TEST_CASE("GPU Vulkan/Slang encoder with a partial last workgroup") {
+    std::string gpu_name;
+    REQUIRE(cyntc::isGpuEncoderAvailable(&gpu_name));
+
+    const auto tex = makeRichMaterialTex(64, 64, 0.7f);
+
+    cyntc::EncodeConfig cfg{};
+    cfg.backend = cyntc::EncodeBackend::Gpu;
+    cfg.profile = cyntc::MlpProfile::Tiny32;
+    cfg.latent_format = cyntc::LatentFormat::Int8Snorm;
+    cfg.weight_format = cyntc::WeightFormat::Int8PerRow;
+    cfg.grid0_channels = 8;
+    cfg.grid1_channels = 8;
+    cfg.grid0_scale_log2 = 2;
+    cfg.grid1_scale_log2 = 4;
+    cfg.pos_encoding_dims = 16;
+    cfg.max_mips = 1;
+    cfg.generate_mipmaps = false;
+    cfg.num_steps = 300;
+    cfg.batch_size = 1000; // not a multiple of the 32-sample workgroup tile
+    cfg.seed = 7u;
+    cfg.textures = {{"albedo", {}, 4, cyntc::ColorSpace::SRGB, cyntc::DesktopFormat::BC7, cyntc::ArmFormat::ASTC_4x4}};
+
+    cyntc::CntcAsset asset{};
+    const auto rep = cyntc::encodeTextures(cfg, {tex}, asset);
+    REQUIRE_MESSAGE(rep.ok, rep.error);
+    std::cout << "\n[GPU Encoder, batch 1000]\n" << rep.toHumanSummary() << std::endl;
+
+    CHECK(std::isfinite(rep.final_loss));
+    CHECK(rep.final_loss > 0.0);
+    CHECK(rep.mip0_metrics_fp32.psnr_db > 25.0);
+    CHECK(rep.mip0_metrics_dp4a.psnr_db > 23.0);
 }

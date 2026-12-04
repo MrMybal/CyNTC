@@ -1,7 +1,9 @@
 #include <doctest/doctest.h>
+#include <cyntc/core/bc7_hints.hpp>
 #include <cyntc/core/decoder_cpu.hpp>
 #include <cyntc/encode/encoder.hpp>
 
+#include <algorithm>
 #include <cmath>
 
 namespace {
@@ -161,6 +163,8 @@ TEST_CASE("CPU shared MLP cluster mode trains 1 shared mlp_id across multiple te
     cfg.mlp_id = 42u;
     cfg.num_steps = 300;
     cfg.batch_size = 1024;
+    cfg.compress_chunks = true;
+    cfg.generate_bc7_hints = true;
     cfg.textures = {{"mat", {}, 4, cyntc::ColorSpace::Linear, cyntc::DesktopFormat::BC7, cyntc::ArmFormat::ASTC_4x4}};
 
     std::vector<cyntc::CntcAsset> assets;
@@ -176,4 +180,91 @@ TEST_CASE("CPU shared MLP cluster mode trains 1 shared mlp_id across multiple te
     CHECK(assets[0].latent_data != assets[1].latent_data);
     CHECK(crep.asset_reports[0].mip0_metrics_fp32.psnr_db > 24.0);
     CHECK(crep.asset_reports[1].mip0_metrics_fp32.psnr_db > 24.0);
+
+    // compress_chunks and generate_bc7_hints apply to cluster assets too, and they round-trip.
+    for (const auto& a : assets) {
+        CHECK((a.header.flags & cyntc::kFileFlagCompressedChunks) != 0u);
+        cyntc::Bc7HintsTable hints{};
+        REQUIRE(cyntc::extractBc7HintsChunk(a, hints));
+        CHECK(hints.entries.size() == 1);
+        std::vector<uint8_t> bytes;
+        REQUIRE(cyntc::serializeAsset(a, bytes).ok);
+        cyntc::CntcAsset back{};
+        REQUIRE(cyntc::deserializeAsset(bytes.data(), bytes.size(), back).ok);
+        CHECK(back.latent_data == a.latent_data);
+    }
+}
+
+TEST_CASE("Mip chain filters sRGB in linear light and renormalizes NormalXY normals") {
+    // sRGB: a 2x2 checker of black/white must average to linear 0.5, not gamma 0.5.
+    cyntc::FloatImage srgb{2, 2, 4, {0, 0, 0, 0,  1, 1, 1, 1,  1, 1, 1, 1,  0, 0, 0, 0}};
+    const auto chain = cyntc::generateMipChain(srgb, 2, cyntc::ColorSpace::SRGB);
+    REQUIRE(chain.size() == 1); // 2x2 is already <= 4x4
+    const auto m1 = cyntc::downsampleMip(srgb, cyntc::ColorSpace::SRGB);
+    CHECK(m1.pixels[0] == doctest::Approx(cyntc::linearToSrgb(0.5f)).epsilon(1e-4));
+    CHECK(m1.pixels[3] == doctest::Approx(0.5f)); // alpha stays linear
+
+    // NormalXY: two opposite tilted normals average to a unit normal pointing straight up.
+    const float t = 0.5f + 0.5f * 0.6f; // X = +0.6
+    const float u = 0.5f - 0.5f * 0.6f; // X = -0.6
+    cyntc::FloatImage nrm{2, 2, 2, {t, 0.5f,  u, 0.5f,  t, 0.5f,  u, 0.5f}};
+    const auto n1 = cyntc::downsampleMip(nrm, cyntc::ColorSpace::NormalXY);
+    CHECK(n1.pixels[0] == doctest::Approx(0.5f).epsilon(1e-5));
+    CHECK(n1.pixels[1] == doctest::Approx(0.5f).epsilon(1e-5));
+    // Same tilt everywhere keeps unit length (a plain average would shrink it to 0.6 * 0.5 + 0.5 anyway,
+    // so check a diagonal normal instead).
+    const float dx = 0.5f + 0.5f * 0.7071f;
+    cyntc::FloatImage diag{2, 2, 2, {dx, 0.5f,  0.5f, dx,  dx, 0.5f,  0.5f, dx}};
+    const auto d1 = cyntc::downsampleMip(diag, cyntc::ColorSpace::NormalXY);
+    const float x = d1.pixels[0] * 2.0f - 1.0f;
+    const float y = d1.pixels[1] * 2.0f - 1.0f;
+    const float z = std::sqrt(std::max(0.0f, 1.0f - x * x - y * y));
+    CHECK(std::sqrt(x * x + y * y + z * z) == doctest::Approx(1.0f).epsilon(1e-4));
+    CHECK(x == doctest::Approx(y).epsilon(1e-4));
+}
+
+TEST_CASE("HDR_Log textures train in log space and every decode path returns linear HDR") {
+    const uint32_t w = 64, h = 64;
+    cyntc::FloatImage hdr{w, h, 3, std::vector<float>(static_cast<size_t>(w) * h * 3)};
+    for (uint32_t y = 0; y < h; ++y) {
+        for (uint32_t x = 0; x < w; ++x) {
+            const float u = (x + 0.5f) / w, v = (y + 0.5f) / h;
+            const size_t i = (static_cast<size_t>(y) * w + x) * 3;
+            hdr.pixels[i + 0] = 40.0f * u * u;                 // 0 .. 40
+            hdr.pixels[i + 1] = 2.0f + 6.0f * std::sin(6.0f * v) * std::sin(6.0f * v);
+            hdr.pixels[i + 2] = 0.05f + 0.5f * u * v;
+        }
+    }
+    cyntc::EncodeConfig cfg{};
+    cfg.backend = cyntc::EncodeBackend::Cpu;
+    cfg.max_mips = 3;
+    cfg.num_steps = 300;
+    cfg.batch_size = 1024;
+    cfg.textures = {{"sky", {}, 3, cyntc::ColorSpace::HDR_Log, cyntc::DesktopFormat::BC6H, cyntc::ArmFormat::ASTC_4x4}};
+
+    cyntc::CntcAsset asset{};
+    const auto rep = cyntc::encodeTextures(cfg, {hdr}, asset);
+    REQUIRE_MESSAGE(rep.ok, rep.error);
+    CHECK(rep.mip0_metrics_fp32.psnr_db > 25.0); // normalized log domain
+
+    // decodeMipCpu (denormalized) returns linear HDR values, compared in the log domain.
+    const auto dec = cyntc::decodeMipCpu(asset, 0, cyntc::CpuDecodePrecision::Float32, true);
+    REQUIRE(dec.size() == hdr.pixels.size());
+    double se = 0.0, max_ref = 0.0, max_dec = 0.0;
+    for (size_t i = 0; i < dec.size(); ++i) {
+        const double d = cyntc::hdrToLog(dec[i]) - cyntc::hdrToLog(hdr.pixels[i]);
+        se += d * d;
+        max_ref = std::max<double>(max_ref, hdr.pixels[i]);
+        max_dec = std::max<double>(max_dec, dec[i]);
+    }
+    const double peak = cyntc::hdrToLog(40.0f);
+    const double psnr_log = 10.0 * std::log10(peak * peak / (se / static_cast<double>(dec.size())));
+    CHECK(psnr_log > 25.0);
+    CHECK(max_dec > 0.6 * max_ref); // linear HDR, not the [0, ~5.4] log domain
+    CHECK(max_dec < 1.6 * max_ref);
+
+    // decodePixelCpu agrees with decodeMipCpu.
+    float px[3];
+    cyntc::decodePixelCpu(asset, 0, 0.5f / w, 0.5f / h, px);
+    CHECK(px[0] == doctest::Approx(dec[0]).epsilon(1e-3));
 }

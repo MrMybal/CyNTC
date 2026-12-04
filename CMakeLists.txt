@@ -340,6 +340,7 @@ if(CYNTC_BUILD_TESTS)
         tests/cpu/test_container.cpp
         tests/cpu/test_encoder_cpu.cpp
         tests/cpu/test_bcn_astc_ref.cpp
+        tests/cpu/test_malformed.cpp
     )
     target_link_libraries(cyntc-tests-cpu PRIVATE cyntc_encode doctest::doctest cyntc_warnings)
     add_test(NAME cyntc_tests_cpu COMMAND cyntc-tests-cpu)
@@ -352,6 +353,8 @@ if(CYNTC_BUILD_TESTS)
             tests/vulkan/test_gpu_encoder.cpp
             tests/vulkan/test_mode_bc_bcn.cpp
             tests/vulkan/test_phase3_astc_coop.cpp
+            tests/vulkan/test_bc7_hints_gpu.cpp
+            tests/vulkan/test_runtime_robustness.cpp
         )
         target_link_libraries(cyntc-tests-vulkan
             PRIVATE
