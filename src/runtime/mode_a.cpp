@@ -2,9 +2,6 @@
 
 #include "runtime_internal.hpp"
 
-#include "mode_a_fp16_spv.hpp"
-#include "mode_a_dp4a_spv.hpp"
-#include "mode_a_coopvec_spv.hpp"
 
 #include <array>
 #include <span>
@@ -85,22 +82,24 @@ bool ModeAPipeline::init(const VulkanRuntime& runtime, std::string* out_error) {
             bindings[i].descriptorCount = 1;
             bindings[i].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
         }
-        VkDescriptorSetLayoutCreateInfo dslci{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+        VkDescriptorSetLayoutCreateInfo dslci{};
+        dslci.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
         dslci.bindingCount = num_bindings;
         dslci.pBindings = bindings.data();
-        if (const VkResult r = vk.vkCreateDescriptorSetLayout(dev, &dslci, nullptr, &out_dsl); r != VK_SUCCESS) {
+        if (const VkResult r = vk.vkCreateDescriptorSetLayout(dev, &dslci, rt_->allocationCallbacks(), &out_dsl); r != VK_SUCCESS) {
             out_dsl = VK_NULL_HANDLE;
             err = vkFailMessage("vkCreateDescriptorSetLayout", r);
             return false;
         }
 
         VkPushConstantRange pcr{VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(ModeAPushConstants)};
-        VkPipelineLayoutCreateInfo plci{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+        VkPipelineLayoutCreateInfo plci{};
+        plci.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
         plci.setLayoutCount = 1;
         plci.pSetLayouts = &out_dsl;
         plci.pushConstantRangeCount = 1;
         plci.pPushConstantRanges = &pcr;
-        if (const VkResult r = vk.vkCreatePipelineLayout(dev, &plci, nullptr, &out_pl); r != VK_SUCCESS) {
+        if (const VkResult r = vk.vkCreatePipelineLayout(dev, &plci, rt_->allocationCallbacks(), &out_pl); r != VK_SUCCESS) {
             out_pl = VK_NULL_HANDLE;
             err = vkFailMessage("vkCreatePipelineLayout", r);
             return false;
@@ -114,33 +113,42 @@ bool ModeAPipeline::init(const VulkanRuntime& runtime, std::string* out_error) {
         return fail(out_error, "Failed to create ModeA layout: " + err);
     }
 
-    auto createPipe = [&](std::span<const uint32_t> spv, const char* entry, VkPipelineLayout pl) -> VkPipeline {
-        VkShaderModuleCreateInfo smci{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+    // SPIR-V from RuntimeCreateInfo::shader_source, else the embedded copy (shader_source.hpp).
+    auto createPipe = [&](const char* program, const char* entry, VkPipelineLayout pl) -> VkPipeline {
+        const std::span<const uint32_t> spv = rt_->programSpirv(program);
+        if (spv.empty()) {
+            err = std::string("no SPIR-V for program '") + program +
+                  "' (not in RuntimeCreateInfo::shader_source and not embedded: CYNTC_EMBED_SPIRV=OFF)";
+            return VK_NULL_HANDLE;
+        }
+        VkShaderModuleCreateInfo smci{};
+        smci.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
         smci.codeSize = spv.size_bytes();
         smci.pCode = spv.data();
         VkShaderModule sm = VK_NULL_HANDLE;
-        if (const VkResult r = vk.vkCreateShaderModule(dev, &smci, nullptr, &sm); r != VK_SUCCESS) {
+        if (const VkResult r = vk.vkCreateShaderModule(dev, &smci, rt_->allocationCallbacks(), &sm); r != VK_SUCCESS) {
             err = vkFailMessage("vkCreateShaderModule", r);
             return VK_NULL_HANDLE;
         }
-        VkComputePipelineCreateInfo cpci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
+        VkComputePipelineCreateInfo cpci{};
+        cpci.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO;
         cpci.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
         cpci.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
         cpci.stage.module = sm;
         cpci.stage.pName = entry;
         cpci.layout = pl;
         VkPipeline pipe = VK_NULL_HANDLE;
-        const VkResult r = vk.vkCreateComputePipelines(dev, rt_->cynnlContext().pipelineCache(), 1, &cpci, nullptr, &pipe);
-        vk.vkDestroyShaderModule(dev, sm, nullptr);
+        const VkResult r = vk.vkCreateComputePipelines(dev, rt_->pipelineCache(), 1, &cpci, rt_->allocationCallbacks(), &pipe);
+        vk.vkDestroyShaderModule(dev, sm, rt_->allocationCallbacks());
         if (r != VK_SUCCESS) {
             err = vkFailMessage("vkCreateComputePipelines", r);
-            if (pipe != VK_NULL_HANDLE) vk.vkDestroyPipeline(dev, pipe, nullptr);
+            if (pipe != VK_NULL_HANDLE) vk.vkDestroyPipeline(dev, pipe, rt_->allocationCallbacks());
             return VK_NULL_HANDLE;
         }
         return pipe;
     };
 
-    pipe_fp16_ = createPipe(cyntc::shaders::getModeAFp16Spv(), "mainModeAFp16", pipe_layout_);
+    pipe_fp16_ = createPipe("mode_a_fp16", "mainModeAFp16", pipe_layout_);
     if (pipe_fp16_ == VK_NULL_HANDLE) {
         shutdown();
         return fail(out_error, "Failed to create ModeA FP16 compute pipeline: " + err);
@@ -149,13 +157,13 @@ bool ModeAPipeline::init(const VulkanRuntime& runtime, std::string* out_error) {
     // Optional backends: only when the feature is enabled on the device; a creation failure just
     // leaves the backend unavailable (Auto falls back).
     if (rt_->capabilities().supports_dp4a) {
-        pipe_dp4a_ = createPipe(cyntc::shaders::getModeADp4aSpv(), "mainModeADp4a", pipe_layout_);
+        pipe_dp4a_ = createPipe("mode_a_dp4a", "mainModeADp4a", pipe_layout_);
     }
 
     if (rt_->capabilities().supports_coop_vector) {
         // CyNNL CoopVec Mode A uses 8 bindings (0..7)
         if (makeLayout(8, dsl_coopvec_, pipe_layout_coopvec_)) {
-            pipe_coopvec_ = createPipe(cyntc::shaders::getModeACoopvecSpv(), "mainModeACoopVec", pipe_layout_coopvec_);
+            pipe_coopvec_ = createPipe("mode_a_coopvec", "mainModeACoopVec", pipe_layout_coopvec_);
         }
     }
 
@@ -163,12 +171,13 @@ bool ModeAPipeline::init(const VulkanRuntime& runtime, std::string* out_error) {
         {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 128},
         {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 128 * 10},
     }};
-    VkDescriptorPoolCreateInfo dpci{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+    VkDescriptorPoolCreateInfo dpci{};
+    dpci.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
     dpci.flags = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT;
     dpci.maxSets = 128;
     dpci.poolSizeCount = static_cast<uint32_t>(pool_sizes.size());
     dpci.pPoolSizes = pool_sizes.data();
-    if (const VkResult r = vk.vkCreateDescriptorPool(dev, &dpci, nullptr, &desc_pool_); r != VK_SUCCESS) {
+    if (const VkResult r = vk.vkCreateDescriptorPool(dev, &dpci, rt_->allocationCallbacks(), &desc_pool_); r != VK_SUCCESS) {
         desc_pool_ = VK_NULL_HANDLE;
         shutdown();
         return fail(out_error, vkFailMessage("vkCreateDescriptorPool (ModeA)", r));
@@ -185,14 +194,14 @@ void ModeAPipeline::shutdown() {
     }
     const auto& vk = rt_->vk();
     VkDevice dev = rt_->device();
-    if (pipe_fp16_) vk.vkDestroyPipeline(dev, pipe_fp16_, nullptr);
-    if (pipe_dp4a_) vk.vkDestroyPipeline(dev, pipe_dp4a_, nullptr);
-    if (pipe_coopvec_) vk.vkDestroyPipeline(dev, pipe_coopvec_, nullptr);
-    if (desc_pool_) vk.vkDestroyDescriptorPool(dev, desc_pool_, nullptr);
-    if (pipe_layout_) vk.vkDestroyPipelineLayout(dev, pipe_layout_, nullptr);
-    if (pipe_layout_coopvec_) vk.vkDestroyPipelineLayout(dev, pipe_layout_coopvec_, nullptr);
-    if (dsl_) vk.vkDestroyDescriptorSetLayout(dev, dsl_, nullptr);
-    if (dsl_coopvec_) vk.vkDestroyDescriptorSetLayout(dev, dsl_coopvec_, nullptr);
+    if (pipe_fp16_) vk.vkDestroyPipeline(dev, pipe_fp16_, rt_->allocationCallbacks());
+    if (pipe_dp4a_) vk.vkDestroyPipeline(dev, pipe_dp4a_, rt_->allocationCallbacks());
+    if (pipe_coopvec_) vk.vkDestroyPipeline(dev, pipe_coopvec_, rt_->allocationCallbacks());
+    if (desc_pool_) vk.vkDestroyDescriptorPool(dev, desc_pool_, rt_->allocationCallbacks());
+    if (pipe_layout_) vk.vkDestroyPipelineLayout(dev, pipe_layout_, rt_->allocationCallbacks());
+    if (pipe_layout_coopvec_) vk.vkDestroyPipelineLayout(dev, pipe_layout_coopvec_, rt_->allocationCallbacks());
+    if (dsl_) vk.vkDestroyDescriptorSetLayout(dev, dsl_, rt_->allocationCallbacks());
+    if (dsl_coopvec_) vk.vkDestroyDescriptorSetLayout(dev, dsl_coopvec_, rt_->allocationCallbacks());
 
     pipe_fp16_ = VK_NULL_HANDLE;
     pipe_dp4a_ = VK_NULL_HANDLE;
@@ -289,7 +298,8 @@ VkDescriptorSet ModeAPipeline::allocateAndUpdateSet(const GpuAsset& asset, VkBuf
                          asset.coopvec_opt_weights_ssbo.buffer != VK_NULL_HANDLE;
     VkDescriptorSetLayout layout = use_cv ? dsl_coopvec_ : dsl_;
 
-    VkDescriptorSetAllocateInfo dsai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+    VkDescriptorSetAllocateInfo dsai{};
+    dsai.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
     dsai.descriptorPool = desc_pool_;
     dsai.descriptorSetCount = 1;
     dsai.pSetLayouts = &layout;

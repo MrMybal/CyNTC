@@ -60,7 +60,7 @@ struct EncodeConfig {
     float lr_mlp = 0.005f;
     float qat_start_fraction = 0.75f; // Last 25% of steps run with STE QAT
     uint32_t seed = 1337u;
-    uint32_t cpu_threads = 0;         // 0 = std::thread::hardware_concurrency()
+    uint32_t cpu_threads = 0;         // 0 = CyNNL's thread count (cynnl::threadCount(), the host executor's)
     bool verbose = false;
 
     std::vector<InputTextureSpec> textures;

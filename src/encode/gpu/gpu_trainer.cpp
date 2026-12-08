@@ -441,11 +441,13 @@ bool probeGpuVulkanDevice(std::string* out_device_name) {
     if (volkInitialize() != VK_SUCCESS) {
         return false;
     }
-    VkApplicationInfo app{VK_STRUCTURE_TYPE_APPLICATION_INFO};
+    VkApplicationInfo app{};
+    app.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
     app.pApplicationName = "CyNTC-Probe";
     app.apiVersion = VK_API_VERSION_1_3;
 
-    VkInstanceCreateInfo ici{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
+    VkInstanceCreateInfo ici{};
+    ici.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
     ici.pApplicationInfo = &app;
     VkInstance instance = VK_NULL_HANDLE;
     if (vkCreateInstance(&ici, nullptr, &instance) != VK_SUCCESS) {

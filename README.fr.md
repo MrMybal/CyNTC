@@ -59,7 +59,7 @@ Les mesures enregistrées sur RTX 3090 figurent dans les [résultats de benchmar
 
 ## Installation
 
-Compilez les sources avec **CMake 3.24+**, **Ninja**, **Git** et un **compilateur C++20**. Sous Windows, utilisez un terminal de développement Visual Studio x64. La première configuration CMake télécharge les dépendances officielles.
+Compilez les sources avec **CMake 3.24+**, **Ninja**, **Git** et un **compilateur C++20**. Sous Windows, utilisez un terminal de développement Visual Studio x64. Le code tiers (nlohmann/json, stb, TinyEXR, doctest) se trouve dans `third_party/` ; la configuration ne télécharge rien, sauf `slangc` si `CYNTC_FETCH_SLANG=ON` le demande.
 
 ```sh
 git clone https://github.com/MrMybal/CyNTC.git
@@ -90,13 +90,15 @@ cmake --build build --parallel
 ctest --test-dir build --output-on-failure
 ```
 
-`cmake/ImportCyNNL.cmake` demande **CyNNL 0.3.0 ou ultérieur**. Par défaut, il ajoute le checkout `CYNNL_DIR` avec `add_subdirectory` ; `-DCYNTC_FIND_CYNNL_PACKAGE=ON` utilise à la place un paquet installé via `find_package(CyNNL 0.3.0 CONFIG)`. CyNNL fournit `cynnl::core`, `cynnl::vk`, `cynnl::volk`, les en-têtes Vulkan, les modules Slang publics et `cynnl_add_slang_shader`, qui compile tous les shaders de CyNTC. `slangc` vient de CyNNL : `CYNTC_SLANGC_PATH` et `CYNTC_FETCH_SLANG` sont transmis à `CYNNL_SLANGC_PATH` et `CYNNL_FETCH_SLANG`. L’exécution demande un chargeur Vulkan 1.3 et un pilote/périphérique compatible.
+`cmake/ImportCyNNL.cmake` demande **CyNNL 0.4.0 ou ultérieur**. Par défaut, il ajoute le checkout `CYNNL_DIR` avec `add_subdirectory` ; `-DCYNTC_FIND_CYNNL_PACKAGE=ON` utilise à la place un paquet installé via `find_package(CyNNL 0.4.0 CONFIG)`. CyNNL fournit `cynnl::core`, `cynnl::vk`, `cynnl::volk`, les en-têtes Vulkan, les modules Slang publics et `cynnl_add_slang_shader`, qui compile tous les shaders de CyNTC. `slangc` vient de CyNNL : `CYNTC_SLANGC_PATH` et `CYNTC_FETCH_SLANG` sont transmis à `CYNNL_SLANGC_PATH` et `CYNNL_FETCH_SLANG`. L’exécution demande un chargeur Vulkan 1.3 et un pilote/périphérique compatible.
+
+Le SPIR-V de chaque programme de calcul est écrit dans `CYNTC_SPIRV_OUTPUT_DIR` (`<build>/spirv/CyNTC`) ; avec `CYNTC_EMBED_SPIRV=OFF`, il n’est pas intégré à `cyntc_runtime`, qui le lit alors par une `cyntc::runtime::ShaderLibrary` (un dossier, ou des octets fournis par l’hôte). `CYNTC_CYNGINE_TIER=<Debug|Development|Test|Shipping>` avec le fichier de chaîne du moteur reproduit un palier de Cyngine ; [docs/BuildManifest.md](docs/BuildManifest.md) liste les sources, définitions, programmes et les conditions que suit le code.
 
 `CYNTC_BUILD_CLI`, `CYNTC_BUILD_TESTS` et `CYNTC_BUILD_BENCH` contrôlent les cibles facultatives. Séparez les dossiers CPU et Vulkan. La CI existante définit des jobs CPU Windows/Linux et des tests Vulkan Linux Mesa Lavapipe ; les extensions disponibles dépendent du périphérique.
 
 </details>
 
-Pour intégrer la bibliothèque, ajoutez ses sources avec `add_subdirectory(external/CyNTC)` et liez `CyNTC::core`, `CyNTC::encode` ou `CyNTC::runtime`. Aucun paquet installé `find_package(CyNTC)` n’est actuellement défini. Consultez le [manuel d’intégration C++](Documentation/Documentation.html#/fr/integration).
+Pour intégrer la bibliothèque, ajoutez ses sources avec `add_subdirectory(external/CyNTC)` et liez `CyNTC::core`, `CyNTC::encode` ou `CyNTC::runtime`. Le runtime travaille sur le périphérique de l’hôte : `RuntimeCreateInfo::context` est le `cynnl::vk::VkContext` créé par l’hôte, et chaque opération par image a une forme enregistrée (`recordAssetUpload`, `recordFullPack`, `SvtPageCache::recordStreamTile`, `ModeAPipeline::cmdDispatch`) qui écrit dans le tampon de commandes de l’hôte, avec un staging qui lui appartient. Les shaders peuvent échantillonner un asset en ligne avec `shaders/public/cyntc_inline.slang` et `cyntc_inline_coopvec.slang`, depuis des tampons ou des adresses de périphérique (`VulkanRuntime::inlineAddresses`, `inlineFlags`). Aucun paquet installé `find_package(CyNTC)` n’est actuellement défini. Consultez le [manuel d’intégration C++](Documentation/Documentation.html#/fr/integration).
 
 ---
 

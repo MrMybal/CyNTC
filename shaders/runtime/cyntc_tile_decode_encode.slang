@@ -94,7 +94,34 @@ uint readHintByte(uint hintsInfo, int blockX, int blockY) {
     return (word >> ((byteIdx & 3u) * 8u)) & 0xFFu;
 }
 
-void evalPixelAllChannels(int pxSigned, int pySigned, bool useDp4a, out float outCh[CYNTC_MAX_OUT_DIM]) {
+// The MLP evaluator is a type parameter: the FP16 programs never reference the DP4a evaluator, so
+// their SPIR-V contains no integer dot product (no shaderIntegerDotProduct needed).
+interface ITileMlp {
+    static void eval(inout float buf[CYNNL_MAX_HIDDEN]);
+}
+
+struct TileMlpFp16 : ITileMlp {
+    static void eval(inout float buf[CYNNL_MAX_HIDDEN]) {
+        cynnlMlpEvalFp16(
+            gAsset.num_layers, 0u,
+            gLayers, gFp16Params, cyntcDefaultActParams(), buf);
+    }
+};
+
+struct TileMlpDp4a : ITileMlp {
+    static void eval(inout float buf[CYNNL_MAX_HIDDEN]) {
+        if (gAsset.weight_format != CYNTC_WEIGHT_FP16) {
+            cynnlMlpEvalDp4a(
+                gAsset.num_layers, 0u, 0u, 0u,
+                gLayers, gInt8Weights, gInt8Scales, gMlpFloatParams,
+                cyntcDefaultActParams(), buf);
+        } else {
+            TileMlpFp16.eval(buf);
+        }
+    }
+};
+
+void evalPixelAllChannels<TMlp : ITileMlp>(int pxSigned, int pySigned, out float outCh[CYNTC_MAX_OUT_DIM]) {
     int px = clamp(pxSigned, 0, int(pc.target_width) - 1);
     int py = clamp(pySigned, 0, int(pc.target_height) - 1);
     float2 uv = float2(
@@ -108,16 +135,7 @@ void evalPixelAllChannels(int pxSigned, int pySigned, bool useDp4a, out float ou
     for (uint i = 0u; i < CYNTC_MAX_HIDDEN_DIM; ++i) buf[i] = smallIn[i];
     for (uint i = CYNTC_MAX_HIDDEN_DIM; i < CYNNL_MAX_HIDDEN; ++i) buf[i] = 0.0;
 
-    if (useDp4a && gAsset.weight_format != CYNTC_WEIGHT_FP16) {
-        cynnlMlpEvalDp4a(
-            gAsset.num_layers, 0u, 0u, 0u,
-            gLayers, gInt8Weights, gInt8Scales, gMlpFloatParams,
-            cyntcDefaultActParams(), buf);
-    } else {
-        cynnlMlpEvalFp16(
-            gAsset.num_layers, 0u,
-            gLayers, gFp16Params, cyntcDefaultActParams(), buf);
-    }
+    TMlp.eval(buf);
 
     for (uint c = 0u; c < CYNTC_MAX_OUT_DIM; ++c) {
         float v = (c < gAsset.num_channels) ? buf[c] : 0.0;
@@ -184,7 +202,7 @@ void encodeBlock4x4Output(uint outIdx, uint subBlock, uint localBlkX, uint local
     }
 }
 
-void runTile4x4(uint3 gid, uint3 ltid, bool useDp4a) {
+void runTile4x4<TMlp : ITileMlp>(uint3 gid, uint3 ltid) {
     uint tilePxW = pc.tile_blocks_x * 4u;
     uint tilePxH = pc.tile_blocks_y * 4u;
 
@@ -195,7 +213,7 @@ void runTile4x4(uint3 gid, uint3 ltid, bool useDp4a) {
 
     float ch[CYNTC_MAX_OUT_DIM];
     if (gid.x < tilePxW && gid.y < tilePxH) {
-        evalPixelAllChannels(pc.tile_origin_px_x + int(gid.x), pc.tile_origin_px_y + int(gid.y), useDp4a, ch);
+        evalPixelAllChannels<TMlp>(pc.tile_origin_px_x + int(gid.x), pc.tile_origin_px_y + int(gid.y), ch);
     } else {
         for (uint c = 0u; c < CYNTC_MAX_OUT_DIM; ++c) ch[c] = 0.0;
     }
@@ -215,7 +233,7 @@ void runTile4x4(uint3 gid, uint3 ltid, bool useDp4a) {
     }
 }
 
-void runTileAstc6x6(uint3 groupId, uint3 ltid, bool useDp4a) {
+void runTileAstc6x6<TMlp : ITileMlp>(uint3 groupId, uint3 ltid) {
     uint localBlkX = groupId.x;
     uint localBlkY = groupId.y;
     if (localBlkX >= pc.tile_blocks_x || localBlkY >= pc.tile_blocks_y) {
@@ -229,7 +247,7 @@ void runTileAstc6x6(uint3 groupId, uint3 ltid, bool useDp4a) {
         int px = pc.tile_origin_px_x + int(localBlkX * 6u + lx);
         int py = pc.tile_origin_px_y + int(localBlkY * 6u + ly);
         float ch[CYNTC_MAX_OUT_DIM];
-        evalPixelAllChannels(px, py, useDp4a, ch);
+        evalPixelAllChannels<TMlp>(px, py, ch);
         for (uint c = 0u; c < gAsset.num_channels; ++c) {
             sAstc6x6Ch[flatLane][c] = half(ch[c]);
         }
@@ -266,23 +284,23 @@ void runTileAstc6x6(uint3 groupId, uint3 ltid, bool useDp4a) {
 [shader("compute")]
 [numthreads(8, 8, 1)]
 public void mainTileBcnFp16(uint3 gid : SV_DispatchThreadID, uint3 ltid : SV_GroupThreadID) {
-    runTile4x4(gid, ltid, false);
+    runTile4x4<TileMlpFp16>(gid, ltid);
 }
 
 [shader("compute")]
 [numthreads(8, 8, 1)]
 public void mainTileBcnDp4a(uint3 gid : SV_DispatchThreadID, uint3 ltid : SV_GroupThreadID) {
-    runTile4x4(gid, ltid, true);
+    runTile4x4<TileMlpDp4a>(gid, ltid);
 }
 
 [shader("compute")]
 [numthreads(6, 6, 1)]
 public void mainTileAstc6x6Fp16(uint3 groupId : SV_GroupID, uint3 ltid : SV_GroupThreadID) {
-    runTileAstc6x6(groupId, ltid, false);
+    runTileAstc6x6<TileMlpFp16>(groupId, ltid);
 }
 
 [shader("compute")]
 [numthreads(6, 6, 1)]
 public void mainTileAstc6x6Dp4a(uint3 groupId : SV_GroupID, uint3 ltid : SV_GroupThreadID) {
-    runTileAstc6x6(groupId, ltid, true);
+    runTileAstc6x6<TileMlpDp4a>(groupId, ltid);
 }

@@ -73,7 +73,7 @@ Recorded RTX 3090 measurements are available in [benchmark results](benchmarks/R
 
 ## Installation
 
-Build from source with **CMake 3.24+**, **Ninja**, **Git** and a **C++20 compiler**. On Windows, use an x64 Visual Studio developer shell. The first CMake configuration downloads its upstream dependencies.
+Build from source with **CMake 3.24+**, **Ninja**, **Git** and a **C++20 compiler**. On Windows, use an x64 Visual Studio developer shell. Third-party code (nlohmann/json, stb, TinyEXR, doctest) is in `third_party/`; configuring downloads nothing unless `CYNTC_FETCH_SLANG=ON` asks for `slangc`.
 
 ```sh
 git clone https://github.com/MrMybal/CyNNL.git
@@ -105,13 +105,15 @@ cmake --build build --parallel
 ctest --test-dir build --output-on-failure
 ```
 
-`cmake/ImportCyNNL.cmake` requires **CyNNL 0.3.0 or later**. By default it adds the checkout at `CYNNL_DIR` with `add_subdirectory`; set `-DCYNTC_FIND_CYNNL_PACKAGE=ON` to use an installed package through `find_package(CyNNL 0.3.0 CONFIG)` instead. CyNNL provides `cynnl::core`, `cynnl::vk`, `cynnl::volk`, Vulkan headers, the public Slang modules and `cynnl_add_slang_shader`, which compiles every CyNTC shader. `slangc` comes from CyNNL: `CYNTC_SLANGC_PATH` and `CYNTC_FETCH_SLANG` are forwarded to `CYNNL_SLANGC_PATH` and `CYNNL_FETCH_SLANG`. Set `CYNTC_VK_DEVICE=AMD` or `NVIDIA` to target a specific GPU in multi-GPU systems. A Vulkan 1.3 loader and compatible driver/device are needed at execution time.
+`cmake/ImportCyNNL.cmake` requires **CyNNL 0.4.0 or later**. By default it adds the checkout at `CYNNL_DIR` with `add_subdirectory`; set `-DCYNTC_FIND_CYNNL_PACKAGE=ON` to use an installed package through `find_package(CyNNL 0.4.0 CONFIG)` instead. CyNNL provides `cynnl::core`, `cynnl::vk`, `cynnl::volk`, Vulkan headers, the public Slang modules and `cynnl_add_slang_shader`, which compiles every CyNTC shader. `slangc` comes from CyNNL: `CYNTC_SLANGC_PATH` and `CYNTC_FETCH_SLANG` are forwarded to `CYNNL_SLANGC_PATH` and `CYNNL_FETCH_SLANG`. Set `CYNTC_VK_DEVICE=AMD` or `NVIDIA` to target a specific GPU in multi-GPU systems. A Vulkan 1.3 loader and compatible driver/device are needed at execution time.
+
+The SPIR-V of every compute program is written to `CYNTC_SPIRV_OUTPUT_DIR` (`<build>/spirv/CyNTC`); `CYNTC_EMBED_SPIRV=OFF` leaves it out of `cyntc_runtime`, which then reads it through a `cyntc::runtime::ShaderLibrary` (a directory, or bytes given by the host). `CYNTC_CYNGINE_TIER=<Debug|Development|Test|Shipping>` with the engine's toolchain file reproduces a Cyngine build tier; [docs/BuildManifest.md](docs/BuildManifest.md) lists sources, definitions, programs and the conditions the code follows.
 
 `CYNTC_BUILD_CLI`, `CYNTC_BUILD_TESTS` and `CYNTC_BUILD_BENCH` control optional targets. Use separate CPU and Vulkan build directories. The existing CI defines Windows/Linux CPU jobs and Linux Mesa Lavapipe Vulkan tests; actual extension availability depends on the device.
 
 </details>
 
-For embedding, add the source directory with `add_subdirectory(external/CyNTC)` and link `CyNTC::core`, `CyNTC::encode` or `CyNTC::runtime`. No installed `find_package(CyNTC)` package is currently defined. See the [C++ integration manual](Documentation/Documentation.html#/en/integration).
+For embedding, add the source directory with `add_subdirectory(external/CyNTC)` and link `CyNTC::core`, `CyNTC::encode` or `CyNTC::runtime`. The runtime works on the host's device: `RuntimeCreateInfo::context` is the `cynnl::vk::VkContext` the host created, and every per-frame operation has a record form (`recordAssetUpload`, `recordFullPack`, `SvtPageCache::recordStreamTile`, `ModeAPipeline::cmdDispatch`) that writes into the host's command buffer with host-owned staging. Shaders can sample an asset inline through `shaders/public/cyntc_inline.slang` and `cyntc_inline_coopvec.slang`, from buffers or device addresses (`VulkanRuntime::inlineAddresses`, `inlineFlags`). No installed `find_package(CyNTC)` package is currently defined. See the [C++ integration manual](Documentation/Documentation.html#/en/integration).
 
 ---
 

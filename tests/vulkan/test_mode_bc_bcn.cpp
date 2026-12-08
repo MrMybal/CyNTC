@@ -53,14 +53,16 @@ std::vector<float> sampleCompressedImageOnGpu(
     bindings[1].descriptorCount = 1;
     bindings[1].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
 
-    VkDescriptorSetLayoutCreateInfo dslci{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+    VkDescriptorSetLayoutCreateInfo dslci{};
+    dslci.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
     dslci.bindingCount = 2;
     dslci.pBindings = bindings;
     VkDescriptorSetLayout dsl = VK_NULL_HANDLE;
     REQUIRE(vkCreateDescriptorSetLayout(dev, &dslci, nullptr, &dsl) == VK_SUCCESS);
 
     VkPushConstantRange pcr{VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(HwSampleVerifyPC)};
-    VkPipelineLayoutCreateInfo plci{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+    VkPipelineLayoutCreateInfo plci{};
+    plci.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
     plci.setLayoutCount = 1;
     plci.pSetLayouts = &dsl;
     plci.pushConstantRangeCount = 1;
@@ -69,13 +71,15 @@ std::vector<float> sampleCompressedImageOnGpu(
     REQUIRE(vkCreatePipelineLayout(dev, &plci, nullptr, &pl) == VK_SUCCESS);
 
     const auto spv = cyntc::shaders::getHwSampleVerifySpv();
-    VkShaderModuleCreateInfo smci{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+    VkShaderModuleCreateInfo smci{};
+    smci.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
     smci.codeSize = spv.size_bytes();
     smci.pCode = spv.data();
     VkShaderModule sm = VK_NULL_HANDLE;
     REQUIRE(vkCreateShaderModule(dev, &smci, nullptr, &sm) == VK_SUCCESS);
 
-    VkComputePipelineCreateInfo cpci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
+    VkComputePipelineCreateInfo cpci{};
+    cpci.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO;
     cpci.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
     cpci.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
     cpci.stage.module = sm;
@@ -88,14 +92,16 @@ std::vector<float> sampleCompressedImageOnGpu(
         {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1},
         {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1},
     };
-    VkDescriptorPoolCreateInfo dpci{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+    VkDescriptorPoolCreateInfo dpci{};
+    dpci.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
     dpci.maxSets = 1;
     dpci.poolSizeCount = 2;
     dpci.pPoolSizes = dps;
     VkDescriptorPool dpool = VK_NULL_HANDLE;
     REQUIRE(vkCreateDescriptorPool(dev, &dpci, nullptr, &dpool) == VK_SUCCESS);
 
-    VkDescriptorSetAllocateInfo dsai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+    VkDescriptorSetAllocateInfo dsai{};
+    dsai.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
     dsai.descriptorPool = dpool;
     dsai.descriptorSetCount = 1;
     dsai.pSetLayouts = &dsl;
@@ -125,14 +131,16 @@ std::vector<float> sampleCompressedImageOnGpu(
     writes[1].pBufferInfo = &buf_info;
     vkUpdateDescriptorSets(dev, 2, writes, 0, nullptr);
 
-    VkCommandBufferAllocateInfo cbai{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
+    VkCommandBufferAllocateInfo cbai{};
+    cbai.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
     cbai.commandPool = ctx.command_pool;
     cbai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
     cbai.commandBufferCount = 1;
     VkCommandBuffer cmd = VK_NULL_HANDLE;
     vkAllocateCommandBuffers(dev, &cbai, &cmd);
 
-    VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+    VkCommandBufferBeginInfo bi{};
+    bi.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
     bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     vkBeginCommandBuffer(cmd, &bi);
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipe);
@@ -142,7 +150,8 @@ std::vector<float> sampleCompressedImageOnGpu(
     vkCmdDispatch(cmd, (out_w + 7u) / 8u, (out_h + 7u) / 8u, 1u);
     vkEndCommandBuffer(cmd);
 
-    VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+    VkSubmitInfo si{};
+    si.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
     si.commandBufferCount = 1;
     si.pCommandBuffers = &cmd;
     vkQueueSubmit(ctx.compute_queue, 1, &si, VK_NULL_HANDLE);
@@ -234,12 +243,16 @@ TEST_CASE("Mode C Fused 1-pass Latent -> MLP -> BC1/BC3/BC4/BC5/BC7 (fast & BCH7
     cyntc::runtime::TileDecompressor decomp;
     REQUIRE_MESSAGE(decomp.init(ctx.runtime, &err), err);
 
-    const auto ntc_prec = decomp.supportsBackend(cyntc::runtime::ModeABackend::CoopMat)
-        ? cyntc::CpuDecodePrecision::Float32
-        : cyntc::CpuDecodePrecision::Int8Dp4a;
+    // CPU reference matching the backend the tile decoder resolves to: CoopMat -> float32, DP4a -> exact
+    // int8, otherwise FP16 (e.g. lavapipe, which reports no accelerated packed 4x8-bit dot product).
+    const auto backend = decomp.resolveBackend(cyntc::runtime::ModeABackend::Auto);
+    const auto ntc_prec = backend == cyntc::runtime::ModeABackend::CoopMat ? cyntc::CpuDecodePrecision::Float32
+                        : backend == cyntc::runtime::ModeABackend::Dp4a    ? cyntc::CpuDecodePrecision::Int8Dp4a
+                                                                           : cyntc::CpuDecodePrecision::Float16;
     const auto ntc_ref = cyntc::decodeMipCpu(asset, 0, ntc_prec, true);
 
-    VkSamplerCreateInfo sci{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
+    VkSamplerCreateInfo sci{};
+    sci.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
     sci.magFilter = VK_FILTER_NEAREST;
     sci.minFilter = VK_FILTER_NEAREST;
     sci.addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
@@ -337,9 +350,12 @@ TEST_CASE("Mode C Fused 1-pass HDR -> BC6H_UFLOAT + HW Sample verification") {
     cyntc::runtime::TileDecompressor decomp;
     REQUIRE_MESSAGE(decomp.init(ctx.runtime, &err), err);
 
-    const auto ntc_prec = decomp.supportsBackend(cyntc::runtime::ModeABackend::CoopMat)
-        ? cyntc::CpuDecodePrecision::Float32
-        : cyntc::CpuDecodePrecision::Int8Dp4a;
+    // CPU reference matching the backend the tile decoder resolves to: CoopMat -> float32, DP4a -> exact
+    // int8, otherwise FP16 (e.g. lavapipe, which reports no accelerated packed 4x8-bit dot product).
+    const auto backend = decomp.resolveBackend(cyntc::runtime::ModeABackend::Auto);
+    const auto ntc_prec = backend == cyntc::runtime::ModeABackend::CoopMat ? cyntc::CpuDecodePrecision::Float32
+                        : backend == cyntc::runtime::ModeABackend::Dp4a    ? cyntc::CpuDecodePrecision::Int8Dp4a
+                                                                           : cyntc::CpuDecodePrecision::Float16;
     const auto ntc_ref = cyntc::decodeMipCpu(asset, 0, ntc_prec, true);
 
     cyntc::runtime::FullDecompressOptions opts{};
@@ -348,7 +364,8 @@ TEST_CASE("Mode C Fused 1-pass HDR -> BC6H_UFLOAT + HW Sample verification") {
     REQUIRE_MESSAGE(decomp.decompressFullTextureToImage(
         gpu_asset, opts, ctx.async_compute_queue, ctx.async_command_pool, img, nullptr, &err), err);
 
-    VkSamplerCreateInfo sci{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
+    VkSamplerCreateInfo sci{};
+    sci.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
     sci.magFilter = VK_FILTER_NEAREST;
     sci.minFilter = VK_FILTER_NEAREST;
     VkSampler sampler = VK_NULL_HANDLE;

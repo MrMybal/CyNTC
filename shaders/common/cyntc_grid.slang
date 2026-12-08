@@ -1,8 +1,12 @@
 // CyNTC - Latent grid bilinear sampling & positional encoding
 // License: MIT (Clean-Room)
+//
+// Generic over where the asset lives (CyNNL 0.4 interfaces): bound buffers (ByteAddressBuffer,
+// StructuredBuffer<T>) or device addresses (CynnlBytesAt, CynnlArrayAt<T>). Same arithmetic.
 
 module cyntc_grid;
 
+import cynnl;
 import cyntc_types;
 
 public void cyntcComputePositionalEncoding(
@@ -49,8 +53,8 @@ public void cyntcComputePositionalEncoding(
     }
 }
 
-void readLatentChunk4(
-    ByteAddressBuffer latentBuf,
+void readLatentChunk4<TLatent : ICynnlBytes>(
+    TLatent latentBuf,
     uint grid_byte_offset,
     uint texel_index,
     uint num_channels,
@@ -70,8 +74,8 @@ void readLatentChunk4(
     }
 }
 
-public void cyntcSampleGridBilinear(
-    ByteAddressBuffer latentBuf,
+public void cyntcSampleGridBilinear<TLatent : ICynnlBytes>(
+    TLatent latentBuf,
     uint grid_byte_offset,
     uint gw,
     uint gh,
@@ -120,10 +124,10 @@ public void cyntcSampleGridBilinear(
     }
 }
 
-public void cyntcBuildMlpInput(
+public void cyntcBuildMlpInput<TMipGrids : ICynnlArray<CntcMipGridDesc>, TLatent : ICynnlBytes>(
     CntcGpuAssetInfo asset,
-    StructuredBuffer<CntcMipGridDesc> mipGrids,
-    ByteAddressBuffer latentBuf,
+    TMipGrids mipGrids,
+    TLatent latentBuf,
     uint mip,
     float u,
     float v,

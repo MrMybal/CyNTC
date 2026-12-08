@@ -88,10 +88,12 @@ std::unique_ptr<EncoderVkDevice> EncoderVkDevice::create(
 
     std::unique_ptr<EncoderVkDevice> d(new EncoderVkDevice());
 
-    VkApplicationInfo app{VK_STRUCTURE_TYPE_APPLICATION_INFO};
+    VkApplicationInfo app{};
+    app.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
     app.pApplicationName = app_name;
     app.apiVersion = VK_API_VERSION_1_3;
-    VkInstanceCreateInfo ici{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
+    VkInstanceCreateInfo ici{};
+    ici.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
     ici.pApplicationInfo = &app;
     if (const VkResult r = vkCreateInstance(&ici, nullptr, &d->instance_); r != VK_SUCCESS) {
         out_error = "vkCreateInstance failed (VkResult " + std::to_string(static_cast<int>(r)) + ")";
@@ -121,12 +123,14 @@ std::unique_ptr<EncoderVkDevice> EncoderVkDevice::create(
     void* chain = req.featureChain();
 
     const float prio = 1.0f;
-    VkDeviceQueueCreateInfo qci{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
+    VkDeviceQueueCreateInfo qci{};
+    qci.sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO;
     qci.queueFamilyIndex = qfam;
     qci.queueCount = 1;
     qci.pQueuePriorities = &prio;
 
-    VkDeviceCreateInfo dci{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
+    VkDeviceCreateInfo dci{};
+    dci.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
     dci.pNext = chain;
     dci.queueCreateInfoCount = 1;
     dci.pQueueCreateInfos = &qci;

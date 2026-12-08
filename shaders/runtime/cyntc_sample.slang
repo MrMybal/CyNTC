@@ -4,9 +4,9 @@
 
 module cyntc_sample;
 
-import cynnl;
-import cyntc_types;
-import cyntc_grid;
+// Same functions as the public inline module (shaders/public/cyntc_inline.slang): a Mode A texel
+// is bit-identical to an inline sample of the same path.
+import cyntc_inline;
 
 struct ModeAPushConstants {
     uint out_width;
@@ -18,13 +18,6 @@ struct ModeAPushConstants {
     uint pad1;
     uint pad2;
 };
-
-static const uint CYNTC_CS_HDR_LOG = 3u;
-
-// Inverse of hdrToLog (src/core/decoder_cpu.cpp logToHdr): max(exp2(v) - 1, 0)
-float cyntcLogToHdr(float v) {
-    return max(exp2(v) - 1.0, 0.0);
-}
 
 [[vk::push_constant]]
 ConstantBuffer<ModeAPushConstants> pc;
@@ -40,26 +33,12 @@ ConstantBuffer<ModeAPushConstants> pc;
 [[vk::binding(8, 0)]] StructuredBuffer<float>               gInt8Scales;
 [[vk::binding(9, 0)]] StructuredBuffer<float>               gMlpFloatParams;
 
-void buildCynnlInput(uint mip, float2 uv, out float buf[CYNNL_MAX_HIDDEN]) {
-    float smallIn[CYNTC_MAX_HIDDEN_DIM];
-    cyntcBuildMlpInput(gAsset, gMipGrids, gLatentBuf, mip, uv.x, uv.y, smallIn);
-    for (uint i = 0u; i < CYNTC_MAX_HIDDEN_DIM; ++i) buf[i] = smallIn[i];
-    for (uint i = CYNTC_MAX_HIDDEN_DIM; i < CYNNL_MAX_HIDDEN; ++i) buf[i] = 0.0;
-}
-
-void writeDenormOutput(uint3 tid, float buf[CYNNL_MAX_HIDDEN]) {
+void writeOutput(uint3 tid, uint n, float values[CYNTC_MAX_CHANNELS]) {
     uint pixelIdx = tid.y * pc.out_width + tid.x;
     uint baseOut = pixelIdx * pc.output_stride_floats;
-    uint writeCount = min(gAsset.num_channels, pc.output_stride_floats);
+    uint writeCount = min(n, pc.output_stride_floats);
     for (uint c = 0u; c < writeCount; ++c) {
-        float v = buf[c];
-        if (gAsset.apply_denorm != 0u) {
-            CntcChannelNorm cn = gChannelNorms[c];
-            v = v * cn.scale + cn.bias;
-            // HDR_Log channels: back to linear HDR like Modes B/C and the CPU reference decoder
-            if (cn.color_space == CYNTC_CS_HDR_LOG) v = cyntcLogToHdr(v);
-        }
-        gOutputBuf[baseOut + c] = v;
+        gOutputBuf[baseOut + c] = values[c];
     }
 }
 
@@ -71,18 +50,10 @@ public void mainModeAFp16(uint3 tid : SV_DispatchThreadID) {
         (float(tid.x) + 0.5) / float(pc.out_width),
         (float(tid.y) + 0.5) / float(pc.out_height));
 
-    float buf[CYNNL_MAX_HIDDEN];
-    buildCynnlInput(pc.mip_level, uv, buf);
-
-    cynnlMlpEvalFp16(
-        gAsset.num_layers,
-        0u,
-        gLayers,
-        gFp16Params,
-        cyntcDefaultActParams(),
-        buf);
-
-    writeDenormOutput(tid, buf);
+    float values[CYNTC_MAX_CHANNELS];
+    uint n = cyntcSampleInlineFp16(gAsset, gMipGrids, gLatentBuf, gChannelNorms, gLayers, gFp16Params,
+                                   pc.mip_level, uv, values);
+    writeOutput(tid, n, values);
 }
 
 [shader("compute")]
@@ -94,7 +65,7 @@ public void mainModeADp4a(uint3 tid : SV_DispatchThreadID) {
         (float(tid.y) + 0.5) / float(pc.out_height));
 
     float buf[CYNNL_MAX_HIDDEN];
-    buildCynnlInput(pc.mip_level, uv, buf);
+    cyntcInlineInput(gAsset, gMipGrids, gLatentBuf, pc.mip_level, uv, buf);
 
     if (gAsset.weight_format == CYNTC_WEIGHT_FP16) {
         cynnlMlpEvalFp16(
@@ -111,5 +82,7 @@ public void mainModeADp4a(uint3 tid : SV_DispatchThreadID) {
             buf);
     }
 
-    writeDenormOutput(tid, buf);
+    float values[CYNTC_MAX_CHANNELS];
+    uint n = cyntcInlineOutput(gAsset, gChannelNorms, buf, values);
+    writeOutput(tid, n, values);
 }

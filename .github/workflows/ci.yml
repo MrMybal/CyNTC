@@ -6,9 +6,9 @@ on:
   pull_request:
 
 env:
-  # CyNNL is pinned to an exact commit (CyNNL 0.3.0, "Merge release/0.3") so every run builds
-  # against the same library; bump it deliberately together with cmake/ImportCyNNL.cmake.
-  CYNNL_REF: 48208809c274b5b555663325e891bd58ecf72580
+  # CyNNL is pinned to an exact commit (CyNNL 0.4.0, "Cyngine / Cyveyl 2.3.0 integration") so every
+  # run builds against the same library; bump it deliberately together with cmake/ImportCyNNL.cmake.
+  CYNNL_REF: 4b3812b8ad0faa3276dbea9f70422735d066866f
 
 jobs:
   cpu-headless:

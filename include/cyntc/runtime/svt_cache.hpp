@@ -18,7 +18,11 @@ struct SvtCacheCreateInfo {
     uint32_t slots_y = 8;             // Physical cache height in tiles
     DesktopFormat format = DesktopFormat::BC7;
     ColorSpace color_space = ColorSpace::Linear;
-    uint32_t max_in_flight = 3;       // Tile streams that may be in flight on the GPU at once (>= 1)
+    uint32_t max_in_flight = 3;       // streamTileAsync: streams that may be in flight on the GPU at once (>= 1)
+    // recordStreamTile (the host records into its own frame): frames the host keeps in flight
+    // (<= 8) and tiles it records per frame (<= 64). Both 0 (default): no record form.
+    uint32_t frames_in_flight = 0;
+    uint32_t max_tiles_per_frame = 0;
 };
 
 struct SvtTileRequest {
@@ -40,6 +44,7 @@ struct SvtPageSlot {
     float uv_max_x = 0.0f;
     float uv_max_y = 0.0f;
     // Submission that writes this slot: poll with SvtPageCache::isComplete(), block with wait().
+    // Null for recordStreamTile (the host's own submission writes the slot).
     cynnl::vk::SubmitTicket ticket{};
 };
 
@@ -51,6 +56,14 @@ struct SvtPageSlot {
 // completed (isComplete / wait / waitIdle); while a stream is in flight the atlas is in
 // TRANSFER_DST_OPTIMAL. Passing out_gpu_us makes that call wait for its own submission (the
 // timestamps can only be read then). Not thread-safe; destroy the cache before the command pool.
+//
+// recordStreamTile() is the form for an engine frame: it only records into the host's command
+// buffer (no submission, no wait, no allocation). The host calls beginFrame(frame_slot) once per
+// frame, with frame_slot in [0, frames_in_flight), and must have waited for the frame that last
+// used that slot (its scratch regions are reused). The atlas is in SHADER_READ_ONLY_OPTIMAL after
+// the recorded commands; sampling in any later command of the same queue is ordered by the
+// recorded barrier (dst stage ALL_COMMANDS). Do not mix both forms on the same atlas without
+// waitIdle() in between: the layout is tracked in recording order.
 class SvtPageCache {
 public:
     SvtPageCache();
@@ -80,6 +93,20 @@ public:
         double* out_gpu_us = nullptr,
         std::string* out_error = nullptr);
 
+    // Record form. `set` comes from decompressor.allocateAndUpdateSet(asset, scratchBuffer(),
+    // decompressor.resolveBackend(req.backend) == ModeABackend::CoopMat) and is owned by the host (free it once the frame completed).
+    void beginFrame(uint32_t frame_slot) noexcept;
+    bool recordStreamTile(
+        VkCommandBuffer cmd,
+        const TileDecompressor& decompressor,
+        const GpuAsset& asset,
+        VkDescriptorSet set,
+        const SvtTileRequest& req,
+        SvtPageSlot& out_slot,
+        std::string* out_error = nullptr);
+    // The buffer the decoded blocks go through (descriptor set of recordStreamTile).
+    VkBuffer scratchBuffer() const noexcept { return tile_block_scratch_.buffer; }
+
     // Non-blocking completion test (the null ticket is complete).
     bool isComplete(cynnl::vk::SubmitTicket ticket) const noexcept;
     // Blocks until `ticket` completed (false + out_error on device loss / invalid ticket).
@@ -91,6 +118,11 @@ public:
 private:
     struct State;
     void collectGarbage() noexcept;
+    SvtPageSlot nextSlot() const noexcept;
+    bool validateRequest(const GpuAsset& asset, const SvtTileRequest& req, std::string* out_error) const;
+    bool recordTileCommands(VkCommandBuffer cmd, const TileDecompressor& decompressor, const GpuAsset& asset,
+                            VkDescriptorSet ds, const SvtTileRequest& req, uint32_t region,
+                            const SvtPageSlot& slot, std::string* out_error);
 
     const VulkanRuntime* rt_ = nullptr;
     SvtCacheCreateInfo info_{};
@@ -100,7 +132,8 @@ private:
     bool image_initialized_ = false;
 
     GpuCompressedImage cache_image_{};
-    GpuBuffer tile_block_scratch_{}; // max_in_flight regions of 1 physical tile of compressed blocks
+    // max_in_flight + frames_in_flight * max_tiles_per_frame regions of 1 physical tile of blocks
+    GpuBuffer tile_block_scratch_{};
     VkSampler sampler_ = VK_NULL_HANDLE;
     std::unique_ptr<State> st_;
 };

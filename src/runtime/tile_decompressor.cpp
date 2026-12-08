@@ -2,12 +2,6 @@
 
 #include "runtime_internal.hpp"
 
-#include "tile_bcn_fp16_spv.hpp"
-#include "tile_bcn_dp4a_spv.hpp"
-#include "tile_bcn_coopmat_spv.hpp"
-#include "tile_astc6x6_fp16_spv.hpp"
-#include "tile_astc6x6_dp4a_spv.hpp"
-#include "tile_astc6x6_coopmat_spv.hpp"
 
 #include <algorithm>
 #include <array>
@@ -105,7 +99,6 @@ struct TileDecompressor::State {
     std::unordered_map<VkDescriptorSet, SetInfo> sets;
     detail::SubmitCache submit;
     detail::TimestampPool timestamps;
-    std::array<GpuBuffer, kMaxFusedOutputs> scratch{};  // device-local block scratch (Mode C), grow-on-demand
     std::array<GpuBuffer, kMaxFusedOutputs> readback{}; // host-visible block readback, grow-on-demand
 };
 
@@ -157,22 +150,24 @@ bool TileDecompressor::init(const VulkanRuntime& runtime, std::string* out_error
             bindings[i].descriptorCount = 1;
             bindings[i].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
         }
-        VkDescriptorSetLayoutCreateInfo dslci{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+        VkDescriptorSetLayoutCreateInfo dslci{};
+        dslci.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
         dslci.bindingCount = count;
         dslci.pBindings = bindings.data();
-        if (const VkResult r = vk.vkCreateDescriptorSetLayout(dev, &dslci, nullptr, &out_dsl); r != VK_SUCCESS) {
+        if (const VkResult r = vk.vkCreateDescriptorSetLayout(dev, &dslci, rt_->allocationCallbacks(), &out_dsl); r != VK_SUCCESS) {
             out_dsl = VK_NULL_HANDLE;
             err = vkFailMessage("vkCreateDescriptorSetLayout", r);
             return false;
         }
 
         VkPushConstantRange pcr{VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(TileDecodeEncodePC)};
-        VkPipelineLayoutCreateInfo plci{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+        VkPipelineLayoutCreateInfo plci{};
+        plci.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
         plci.setLayoutCount = 1;
         plci.pSetLayouts = &out_dsl;
         plci.pushConstantRangeCount = 1;
         plci.pPushConstantRanges = &pcr;
-        if (const VkResult r = vk.vkCreatePipelineLayout(dev, &plci, nullptr, &out_pl); r != VK_SUCCESS) {
+        if (const VkResult r = vk.vkCreatePipelineLayout(dev, &plci, rt_->allocationCallbacks(), &out_pl); r != VK_SUCCESS) {
             out_pl = VK_NULL_HANDLE;
             err = vkFailMessage("vkCreatePipelineLayout", r);
             return false;
@@ -186,19 +181,28 @@ bool TileDecompressor::init(const VulkanRuntime& runtime, std::string* out_error
         return fail(out_error, "Failed to create TileDecompressor layout: " + err);
     }
 
-    auto createPipe = [&](std::span<const uint32_t> spv, const char* entry, VkPipelineLayout pl, bool require_wave32 = false) -> VkPipeline {
-        VkShaderModuleCreateInfo smci{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+    // SPIR-V from RuntimeCreateInfo::shader_source, else the embedded copy (shader_source.hpp).
+    auto createPipe = [&](const char* program, const char* entry, VkPipelineLayout pl, bool require_wave32 = false) -> VkPipeline {
+        const std::span<const uint32_t> spv = rt_->programSpirv(program);
+        if (spv.empty()) {
+            err = std::string("no SPIR-V for program '") + program +
+                  "' (not in RuntimeCreateInfo::shader_source and not embedded: CYNTC_EMBED_SPIRV=OFF)";
+            return VK_NULL_HANDLE;
+        }
+        VkShaderModuleCreateInfo smci{};
+        smci.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
         smci.codeSize = spv.size_bytes();
         smci.pCode = spv.data();
         VkShaderModule sm = VK_NULL_HANDLE;
-        if (const VkResult r = vk.vkCreateShaderModule(dev, &smci, nullptr, &sm); r != VK_SUCCESS) {
+        if (const VkResult r = vk.vkCreateShaderModule(dev, &smci, rt_->allocationCallbacks(), &sm); r != VK_SUCCESS) {
             err = vkFailMessage("vkCreateShaderModule", r);
             return VK_NULL_HANDLE;
         }
-        VkPipelineShaderStageRequiredSubgroupSizeCreateInfo rss{
-            VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_REQUIRED_SUBGROUP_SIZE_CREATE_INFO};
+        VkPipelineShaderStageRequiredSubgroupSizeCreateInfo rss{};
+        rss.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_REQUIRED_SUBGROUP_SIZE_CREATE_INFO;
         rss.requiredSubgroupSize = 32u;
-        VkComputePipelineCreateInfo cpci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
+        VkComputePipelineCreateInfo cpci{};
+        cpci.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO;
         cpci.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
         cpci.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
         cpci.stage.module = sm;
@@ -209,18 +213,18 @@ bool TileDecompressor::init(const VulkanRuntime& runtime, std::string* out_error
         }
         cpci.layout = pl;
         VkPipeline pipe = VK_NULL_HANDLE;
-        const VkResult r = vk.vkCreateComputePipelines(dev, rt_->cynnlContext().pipelineCache(), 1, &cpci, nullptr, &pipe);
-        vk.vkDestroyShaderModule(dev, sm, nullptr);
+        const VkResult r = vk.vkCreateComputePipelines(dev, rt_->pipelineCache(), 1, &cpci, rt_->allocationCallbacks(), &pipe);
+        vk.vkDestroyShaderModule(dev, sm, rt_->allocationCallbacks());
         if (r != VK_SUCCESS) {
             err = vkFailMessage("vkCreateComputePipelines", r);
-            if (pipe != VK_NULL_HANDLE) vk.vkDestroyPipeline(dev, pipe, nullptr);
+            if (pipe != VK_NULL_HANDLE) vk.vkDestroyPipeline(dev, pipe, rt_->allocationCallbacks());
             return VK_NULL_HANDLE;
         }
         return pipe;
     };
 
-    pipe_fp16_ = createPipe(cyntc::shaders::getTileBcnFp16Spv(), "mainTileBcnFp16", pipe_layout_);
-    pipe_astc6x6_fp16_ = createPipe(cyntc::shaders::getTileAstc6x6Fp16Spv(), "mainTileAstc6x6Fp16", pipe_layout_);
+    pipe_fp16_ = createPipe("tile_bcn_fp16", "mainTileBcnFp16", pipe_layout_);
+    pipe_astc6x6_fp16_ = createPipe("tile_astc6x6_fp16", "mainTileAstc6x6Fp16", pipe_layout_);
     if (pipe_fp16_ == VK_NULL_HANDLE || pipe_astc6x6_fp16_ == VK_NULL_HANDLE) {
         shutdown();
         return fail(out_error, "Failed to create TileDecompressor FP16 pipelines: " + err);
@@ -229,8 +233,8 @@ bool TileDecompressor::init(const VulkanRuntime& runtime, std::string* out_error
     // Optional accelerated backends: created only when enabled on the device; a failure leaves the
     // backend unavailable (Auto falls back).
     if (rt_->capabilities().supports_dp4a) {
-        pipe_dp4a_ = createPipe(cyntc::shaders::getTileBcnDp4aSpv(), "mainTileBcnDp4a", pipe_layout_);
-        pipe_astc6x6_dp4a_ = createPipe(cyntc::shaders::getTileAstc6x6Dp4aSpv(), "mainTileAstc6x6Dp4a", pipe_layout_);
+        pipe_dp4a_ = createPipe("tile_bcn_dp4a", "mainTileBcnDp4a", pipe_layout_);
+        pipe_astc6x6_dp4a_ = createPipe("tile_astc6x6_dp4a", "mainTileAstc6x6Dp4a", pipe_layout_);
     }
 
     if (rt_->capabilities().supports_coop_matrix) {
@@ -238,12 +242,12 @@ bool TileDecompressor::init(const VulkanRuntime& runtime, std::string* out_error
         if (makeLayout(12, dsl_coopmat_, pipe_layout_coopmat_)) {
             const bool req_w32 = rt_->capabilities().coop_matrix_use_wave32_control;
             pipe_coopmat_ = createPipe(
-                cyntc::shaders::getTileBcnCoopmatSpv(),
+                "tile_bcn_coopmat",
                 "mainTileBcnCoopMat",
                 pipe_layout_coopmat_,
                 req_w32);
             pipe_astc6x6_coopmat_ = createPipe(
-                cyntc::shaders::getTileAstc6x6CoopmatSpv(),
+                "tile_astc6x6_coopmat",
                 "mainTileAstc6x6CoopMat",
                 pipe_layout_coopmat_,
                 req_w32);
@@ -254,12 +258,13 @@ bool TileDecompressor::init(const VulkanRuntime& runtime, std::string* out_error
         {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 256},
         {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 256 * 13},
     }};
-    VkDescriptorPoolCreateInfo dpci{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+    VkDescriptorPoolCreateInfo dpci{};
+    dpci.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
     dpci.flags = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT;
     dpci.maxSets = 256;
     dpci.poolSizeCount = static_cast<uint32_t>(pool_sizes.size());
     dpci.pPoolSizes = pool_sizes.data();
-    if (const VkResult r = vk.vkCreateDescriptorPool(dev, &dpci, nullptr, &desc_pool_); r != VK_SUCCESS) {
+    if (const VkResult r = vk.vkCreateDescriptorPool(dev, &dpci, rt_->allocationCallbacks(), &desc_pool_); r != VK_SUCCESS) {
         desc_pool_ = VK_NULL_HANDLE;
         shutdown();
         return fail(out_error, vkFailMessage("vkCreateDescriptorPool (TileDecompressor)", r));
@@ -277,23 +282,22 @@ void TileDecompressor::shutdown() {
     if (st_) {
         st_->submit.reset(); // waits for this decompressor's submissions
         st_->timestamps.destroy(*rt_);
-        for (auto& b : st_->scratch) rt_->destroyBuffer(b);
         for (auto& b : st_->readback) rt_->destroyBuffer(b);
         st_.reset();
     }
     const auto& vk = rt_->vk();
     VkDevice dev = rt_->device();
-    if (pipe_fp16_) vk.vkDestroyPipeline(dev, pipe_fp16_, nullptr);
-    if (pipe_dp4a_) vk.vkDestroyPipeline(dev, pipe_dp4a_, nullptr);
-    if (pipe_coopmat_) vk.vkDestroyPipeline(dev, pipe_coopmat_, nullptr);
-    if (pipe_astc6x6_fp16_) vk.vkDestroyPipeline(dev, pipe_astc6x6_fp16_, nullptr);
-    if (pipe_astc6x6_dp4a_) vk.vkDestroyPipeline(dev, pipe_astc6x6_dp4a_, nullptr);
-    if (pipe_astc6x6_coopmat_) vk.vkDestroyPipeline(dev, pipe_astc6x6_coopmat_, nullptr);
-    if (desc_pool_) vk.vkDestroyDescriptorPool(dev, desc_pool_, nullptr);
-    if (pipe_layout_) vk.vkDestroyPipelineLayout(dev, pipe_layout_, nullptr);
-    if (pipe_layout_coopmat_) vk.vkDestroyPipelineLayout(dev, pipe_layout_coopmat_, nullptr);
-    if (dsl_) vk.vkDestroyDescriptorSetLayout(dev, dsl_, nullptr);
-    if (dsl_coopmat_) vk.vkDestroyDescriptorSetLayout(dev, dsl_coopmat_, nullptr);
+    if (pipe_fp16_) vk.vkDestroyPipeline(dev, pipe_fp16_, rt_->allocationCallbacks());
+    if (pipe_dp4a_) vk.vkDestroyPipeline(dev, pipe_dp4a_, rt_->allocationCallbacks());
+    if (pipe_coopmat_) vk.vkDestroyPipeline(dev, pipe_coopmat_, rt_->allocationCallbacks());
+    if (pipe_astc6x6_fp16_) vk.vkDestroyPipeline(dev, pipe_astc6x6_fp16_, rt_->allocationCallbacks());
+    if (pipe_astc6x6_dp4a_) vk.vkDestroyPipeline(dev, pipe_astc6x6_dp4a_, rt_->allocationCallbacks());
+    if (pipe_astc6x6_coopmat_) vk.vkDestroyPipeline(dev, pipe_astc6x6_coopmat_, rt_->allocationCallbacks());
+    if (desc_pool_) vk.vkDestroyDescriptorPool(dev, desc_pool_, rt_->allocationCallbacks());
+    if (pipe_layout_) vk.vkDestroyPipelineLayout(dev, pipe_layout_, rt_->allocationCallbacks());
+    if (pipe_layout_coopmat_) vk.vkDestroyPipelineLayout(dev, pipe_layout_coopmat_, rt_->allocationCallbacks());
+    if (dsl_) vk.vkDestroyDescriptorSetLayout(dev, dsl_, rt_->allocationCallbacks());
+    if (dsl_coopmat_) vk.vkDestroyDescriptorSetLayout(dev, dsl_coopmat_, rt_->allocationCallbacks());
 
     pipe_fp16_ = pipe_dp4a_ = pipe_coopmat_ = VK_NULL_HANDLE;
     pipe_astc6x6_fp16_ = pipe_astc6x6_dp4a_ = pipe_astc6x6_coopmat_ = VK_NULL_HANDLE;
@@ -362,7 +366,8 @@ VkDescriptorSet TileDecompressor::allocateAndUpdateMultiSet(
                         (pipe_coopmat_ != VK_NULL_HANDLE || pipe_astc6x6_coopmat_ != VK_NULL_HANDLE);
     VkDescriptorSetLayout layout = use_cm ? dsl_coopmat_ : dsl_;
 
-    VkDescriptorSetAllocateInfo dsai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+    VkDescriptorSetAllocateInfo dsai{};
+    dsai.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
     dsai.descriptorPool = desc_pool_;
     dsai.descriptorSetCount = 1;
     dsai.pSetLayouts = &layout;
@@ -641,15 +646,15 @@ bool TileDecompressor::cmdDecompressTileToBlocks(
     return cmdDecompressTileMultiOutput(cmd, set, asset, mp, out_error);
 }
 
-bool TileDecompressor::decompressFullPackToImages(
+bool TileDecompressor::prepareFullPack(
     const GpuAsset& asset,
     const FullMultiDecompressOptions& options,
-    VkQueue async_compute_queue,
-    VkCommandPool cmd_pool,
-    std::vector<GpuCompressedImage>& out_images,
-    double* out_gpu_time_ms,
+    FullDecodeJob& out_job,
     std::string* out_error) const {
-    out_images.clear();
+    if (out_job.set != VK_NULL_HANDLE || !out_job.images.empty()) {
+        return fail(out_error, "prepareFullPack: the job is in use (releaseJob it first)");
+    }
+    out_job = {};
     if (!rt_ || !st_) return fail(out_error, "TileDecompressor not initialized");
     if (asset.textures.empty() || asset.num_mips == 0u) return fail(out_error, "Invalid or empty GpuAsset");
 
@@ -678,25 +683,22 @@ bool TileDecompressor::decompressFullPackToImages(
     for (uint32_t d = std::max(base_w, base_h); d > 1u; d >>= 1u) ++max_mips;
     const uint32_t num_mips = std::min(req_mips, max_mips);
 
-    std::array<uint32_t, kMaxFusedOutputs> blk_dim{};
-    std::array<uint32_t, kMaxFusedOutputs> blk_bytes{};
-    std::array<VkBuffer, kMaxFusedOutputs> scratch_handles{};
+    FullDecodeJob& job = out_job;
+    job.options = options;
+    job.options.outputs = targets;
+    job.base_width = base_w;
+    job.base_height = base_h;
+    job.num_mips = num_mips;
+    job.images.assign(out_count, GpuCompressedImage{});
+
     bool has4 = false, has6 = false;
-
-    auto cleanupImages = [&]() {
-        for (auto& img : out_images) rt_->destroyCompressedImage(img);
-        out_images.clear();
-    };
-
-    out_images.assign(out_count, GpuCompressedImage{});
     std::string err;
     for (uint32_t i = 0; i < out_count; ++i) {
         const auto& ot = targets[i];
         const auto& td = asset.textures[ot.texture_index];
         const ColorSpace cs = options.force_unorm_view ? ColorSpace::Linear : static_cast<ColorSpace>(td.color_space);
-        blk_dim[i] = tileOutputBlockDim(ot);
-        blk_bytes[i] = tileOutputBlockBytes(asset, ot);
-        (blk_dim[i] == 6u ? has6 : has4) = true;
+        const uint32_t dim = tileOutputBlockDim(ot);
+        (dim == 6u ? has6 : has4) = true;
         const VkFormat vk_fmt = (ot.arm_format_override != ArmFormat::None)
             ? toVkFormat(ot.arm_format_override, cs)
             : toVkFormat(resolveDesktopFormat(asset, ot), cs);
@@ -704,33 +706,67 @@ bool TileDecompressor::decompressFullPackToImages(
         if (!rt_->createCompressedImage(
                 base_w, base_h, num_mips, vk_fmt,
                 VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
-                out_images[i], &err)) {
-            cleanupImages();
+                job.images[i], &err)) {
+            releaseJob(job);
             return fail(out_error, "Mode C output " + std::to_string(i) + ": " + err);
         }
-
-        // Reused per-decompressor scratch, grown on demand (mip 0 is the largest).
-        const VkDeviceSize sb_bytes = static_cast<VkDeviceSize>(ceilDiv(base_w, blk_dim[i])) *
-                                      ceilDiv(base_h, blk_dim[i]) * blk_bytes[i];
-        GpuBuffer& sb = st_->scratch[i];
-        if (sb.buffer == VK_NULL_HANDLE || sb.size < sb_bytes) {
-            rt_->destroyBuffer(sb);
-            if (!rt_->createSuballocatedBuffer(
-                    sb_bytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
-                    VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, sb, &err)) {
-                cleanupImages();
-                return fail(out_error, "Failed to allocate block scratch buffer: " + err);
-            }
+        // Block scratch of this job (mip 0 is the largest).
+        const VkDeviceSize sb_bytes = static_cast<VkDeviceSize>(ceilDiv(base_w, dim)) * ceilDiv(base_h, dim) *
+                                      tileOutputBlockBytes(asset, ot);
+        if (!rt_->createSuballocatedBuffer(
+                sb_bytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+                VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, job.scratch[i], &err)) {
+            releaseJob(job);
+            return fail(out_error, "Failed to allocate block scratch buffer: " + err);
         }
-        scratch_handles[i] = sb.buffer;
     }
 
+    std::array<VkBuffer, kMaxFusedOutputs> handles{};
+    for (uint32_t i = 0; i < out_count; ++i) handles[i] = job.scratch[i].buffer;
     const bool use_cm = useCoopMatFor(options.backend, has4, has6);
-    VkDescriptorSet ds = allocateAndUpdateMultiSet(
-        asset, std::span<const VkBuffer>(scratch_handles.data(), out_count), use_cm, &err);
-    if (ds == VK_NULL_HANDLE) {
-        cleanupImages();
+    job.set = allocateAndUpdateMultiSet(asset, std::span<const VkBuffer>(handles.data(), out_count), use_cm, &err);
+    if (job.set == VK_NULL_HANDLE) {
+        releaseJob(job);
         return fail(out_error, err);
+    }
+    // Resolve every dispatch now, so recordFullPack cannot fail half-way.
+    for (uint32_t m = 0; m < num_mips; ++m) {
+        for (int gi = 0; gi < 2; ++gi) {
+            if (!(gi == 0 ? has4 : has6)) continue;
+            GroupDispatch g{};
+            g.astc6x6 = (gi == 1);
+            const uint32_t d = g.astc6x6 ? 6u : 4u;
+            g.blocks_x = ceilDiv(std::max(1u, base_w >> m), d);
+            g.blocks_y = ceilDiv(std::max(1u, base_h >> m), d);
+            if (!prepareGroup(job.set, options.backend, g, &err)) {
+                releaseJob(job);
+                return fail(out_error, err);
+            }
+        }
+    }
+    return true;
+}
+
+bool TileDecompressor::recordFullPack(
+    VkCommandBuffer cmd,
+    const GpuAsset& asset,
+    const FullDecodeJob& job,
+    std::string* out_error) const {
+    if (!rt_ || !st_) return fail(out_error, "TileDecompressor not initialized");
+    if (cmd == VK_NULL_HANDLE || job.set == VK_NULL_HANDLE || job.images.empty()) {
+        return fail(out_error, "recordFullPack: needs a command buffer and a job made by prepareFullPack");
+    }
+    const auto& options = job.options;
+    const auto& targets = options.outputs;
+    const uint32_t out_count = static_cast<uint32_t>(targets.size());
+    const uint32_t num_mips = job.num_mips;
+    const uint32_t first_mip = options.first_mip;
+
+    std::array<uint32_t, kMaxFusedOutputs> blk_dim{};
+    bool has4 = false, has6 = false;
+    for (uint32_t i = 0; i < out_count; ++i) {
+        blk_dim[i] = tileOutputBlockDim(targets[i]);
+        (blk_dim[i] == 6u ? has6 : has4) = true;
     }
 
     // Per mip: one dispatch per block-size group with exact per-group block counts.
@@ -747,10 +783,11 @@ bool TileDecompressor::decompressFullPackToImages(
         ot.dst_block_offset_y = 0;
         ot.use_bc7_hints = ot.use_bc7_hints && options.use_bc7_hints;
     }
+    std::string err;
     for (uint32_t m = 0; m < num_mips; ++m) {
         auto& p = plans[m];
-        p.mw = std::max(1u, base_w >> m);
-        p.mh = std::max(1u, base_h >> m);
+        p.mw = std::max(1u, job.base_width >> m);
+        p.mh = std::max(1u, job.base_height >> m);
         const uint32_t src_mip = first_mip + m;
         for (int gi = 0; gi < 2; ++gi) {
             if (!(gi == 0 ? has4 : has6)) continue;
@@ -764,112 +801,142 @@ bool TileDecompressor::decompressFullPackToImages(
             g.native_h = std::max(1u, asset.height >> src_mip);
             g.target_w = p.mw;
             g.target_h = p.mh;
-            if (!prepareGroup(ds, options.backend, g, &err)) {
-                freeSet(ds);
-                cleanupImages();
+            if (!prepareGroup(job.set, options.backend, g, &err)) {
                 return fail(out_error, err);
             }
         }
     }
 
+    const auto& vk = rt_->vk();
+    // Any earlier write to the asset buffers (an upload recorded before) -> this decode.
+    rt_->cynnlContext().barrierAllComputeTransfer(cmd);
+
+    std::vector<VkImageMemoryBarrier> to_dst(out_count);
+    for (uint32_t i = 0; i < out_count; ++i) {
+        to_dst[i] = {};
+        to_dst[i].sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+        to_dst[i].oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+        to_dst[i].newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+        to_dst[i].srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        to_dst[i].dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        to_dst[i].image = job.images[i].image;
+        to_dst[i].subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, num_mips, 0, 1};
+        to_dst[i].dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    }
+    vk.vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                            0, 0, nullptr, 0, nullptr, out_count, to_dst.data());
+
+    std::vector<VkBufferMemoryBarrier> bmbs(out_count);
+    for (uint32_t m = 0; m < num_mips; ++m) {
+        const auto& p = plans[m];
+        for (int gi = 0; gi < 2; ++gi) {
+            if (!(gi == 0 ? has4 : has6)) continue;
+            const auto& g = p.groups[gi];
+            for (uint32_t i = 0; i < out_count; ++i) {
+                if ((blk_dim[i] == 6u) == g.astc6x6) mp.outputs[i].dst_row_stride_blocks = g.blocks_x;
+            }
+            recordGroup(cmd, job.set, asset, mp, g);
+        }
+
+        for (uint32_t i = 0; i < out_count; ++i) {
+            bmbs[i] = {};
+            bmbs[i].sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
+            bmbs[i].srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+            bmbs[i].dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+            bmbs[i].srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            bmbs[i].dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            bmbs[i].buffer = job.scratch[i].buffer;
+            bmbs[i].offset = 0;
+            bmbs[i].size = VK_WHOLE_SIZE;
+        }
+        vk.vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                                0, 0, nullptr, out_count, bmbs.data(), 0, nullptr);
+
+        for (uint32_t i = 0; i < out_count; ++i) {
+            const uint32_t bx = ceilDiv(p.mw, blk_dim[i]);
+            const uint32_t by = ceilDiv(p.mh, blk_dim[i]);
+            VkBufferImageCopy region{};
+            region.bufferOffset = 0;
+            region.bufferRowLength = bx * blk_dim[i];
+            region.bufferImageHeight = by * blk_dim[i];
+            region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, m, 0, 1};
+            region.imageExtent = {p.mw, p.mh, 1};
+            vk.vkCmdCopyBufferToImage(cmd, job.scratch[i].buffer, job.images[i].image,
+                                      VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+        }
+
+        if (m + 1u < num_mips) {
+            for (uint32_t i = 0; i < out_count; ++i) {
+                bmbs[i].srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+                bmbs[i].dstAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+            }
+            vk.vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                                    0, 0, nullptr, out_count, bmbs.data(), 0, nullptr);
+        }
+    }
+
+    // Images -> SHADER_READ_ONLY_OPTIMAL for any later shader stage on this queue.
+    std::vector<VkImageMemoryBarrier> to_read(out_count);
+    for (uint32_t i = 0; i < out_count; ++i) {
+        to_read[i] = {};
+        to_read[i].sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+        to_read[i].oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+        to_read[i].newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        to_read[i].srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        to_read[i].dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        to_read[i].image = job.images[i].image;
+        to_read[i].subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, num_mips, 0, 1};
+        to_read[i].srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+        to_read[i].dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+    }
+    vk.vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                            0, 0, nullptr, 0, nullptr, out_count, to_read.data());
+    return true;
+}
+
+void TileDecompressor::releaseJob(FullDecodeJob& job) const {
+    if (rt_) {
+        if (job.set != VK_NULL_HANDLE) freeSet(job.set);
+        for (auto& b : job.scratch) rt_->destroyBuffer(b);
+        for (auto& img : job.images) rt_->destroyCompressedImage(img);
+    }
+    job = {};
+}
+
+bool TileDecompressor::decompressFullPackToImages(
+    const GpuAsset& asset,
+    const FullMultiDecompressOptions& options,
+    VkQueue async_compute_queue,
+    VkCommandPool cmd_pool,
+    std::vector<GpuCompressedImage>& out_images,
+    double* out_gpu_time_ms,
+    std::string* out_error) const {
+    out_images.clear();
+    FullDecodeJob job;
+    if (!prepareFullPack(asset, options, job, out_error)) return false;
+
     const bool timed = (out_gpu_time_ms != nullptr) && st_->timestamps.ensure(*rt_, 2u, nullptr);
     const auto& vk = rt_->vk();
-
+    bool recorded = true;
+    std::string err;
     auto record = [&](VkCommandBuffer cmd) {
         if (timed) {
             vk.vkCmdResetQueryPool(cmd, st_->timestamps.pool(), 0, 2);
             vk.vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, st_->timestamps.pool(), 0);
         }
-        // Scratch buffers are reused across calls: order against any earlier use on this queue.
-        rt_->cynnlContext().barrierAllComputeTransfer(cmd);
-
-        std::vector<VkImageMemoryBarrier> to_dst(out_count);
-        for (uint32_t i = 0; i < out_count; ++i) {
-            to_dst[i] = {VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
-            to_dst[i].oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-            to_dst[i].newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-            to_dst[i].srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-            to_dst[i].dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-            to_dst[i].image = out_images[i].image;
-            to_dst[i].subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, num_mips, 0, 1};
-            to_dst[i].dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-        }
-        vk.vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
-                                0, 0, nullptr, 0, nullptr, out_count, to_dst.data());
-
-        std::vector<VkBufferMemoryBarrier> bmbs(out_count);
-        for (uint32_t m = 0; m < num_mips; ++m) {
-            const auto& p = plans[m];
-            for (int gi = 0; gi < 2; ++gi) {
-                if (!(gi == 0 ? has4 : has6)) continue;
-                const auto& g = p.groups[gi];
-                for (uint32_t i = 0; i < out_count; ++i) {
-                    if ((blk_dim[i] == 6u) == g.astc6x6) mp.outputs[i].dst_row_stride_blocks = g.blocks_x;
-                }
-                recordGroup(cmd, ds, asset, mp, g);
-            }
-
-            for (uint32_t i = 0; i < out_count; ++i) {
-                bmbs[i] = {VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};
-                bmbs[i].srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
-                bmbs[i].dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
-                bmbs[i].srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-                bmbs[i].dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-                bmbs[i].buffer = scratch_handles[i];
-                bmbs[i].offset = 0;
-                bmbs[i].size = VK_WHOLE_SIZE;
-            }
-            vk.vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
-                                    0, 0, nullptr, out_count, bmbs.data(), 0, nullptr);
-
-            for (uint32_t i = 0; i < out_count; ++i) {
-                const uint32_t bx = ceilDiv(p.mw, blk_dim[i]);
-                const uint32_t by = ceilDiv(p.mh, blk_dim[i]);
-                VkBufferImageCopy region{};
-                region.bufferOffset = 0;
-                region.bufferRowLength = bx * blk_dim[i];
-                region.bufferImageHeight = by * blk_dim[i];
-                region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, m, 0, 1};
-                region.imageExtent = {p.mw, p.mh, 1};
-                vk.vkCmdCopyBufferToImage(cmd, scratch_handles[i], out_images[i].image,
-                                          VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
-            }
-
-            if (m + 1u < num_mips) {
-                for (uint32_t i = 0; i < out_count; ++i) {
-                    bmbs[i].srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
-                    bmbs[i].dstAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
-                }
-                vk.vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                                        0, 0, nullptr, out_count, bmbs.data(), 0, nullptr);
-            }
-        }
-
-        std::vector<VkImageMemoryBarrier> to_read(out_count);
-        for (uint32_t i = 0; i < out_count; ++i) {
-            to_read[i] = {VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
-            to_read[i].oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-            to_read[i].newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-            to_read[i].srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-            to_read[i].dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-            to_read[i].image = out_images[i].image;
-            to_read[i].subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, num_mips, 0, 1};
-            to_read[i].srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-            to_read[i].dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
-        }
-        vk.vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                                0, 0, nullptr, 0, nullptr, out_count, to_read.data());
-
+        recorded = recordFullPack(cmd, asset, job, &err);
         if (timed) vk.vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, st_->timestamps.pool(), 1);
     };
-
-    const bool submitted = st_->submit.submitAndWait(rt_->cynnlContext(), async_compute_queue, cmd_pool, record, &err,
-                                                     "Mode C decompress submit");
-    freeSet(ds); // the submission completed (or never ran)
-    if (!submitted) {
-        cleanupImages();
-        return fail(out_error, err);
+    std::string submit_err;
+    const bool submitted = st_->submit.submitAndWait(rt_->cynnlContext(), async_compute_queue, cmd_pool, record,
+                                                     &submit_err, "Mode C decompress submit");
+    if (!submitted || !recorded) {
+        releaseJob(job); // the submission completed (or never ran)
+        return fail(out_error, submitted ? err : submit_err);
     }
+    out_images = std::move(job.images);
+    job.images.clear();
+    releaseJob(job);
 
     if (out_gpu_time_ms) {
         *out_gpu_time_ms = 0.0;

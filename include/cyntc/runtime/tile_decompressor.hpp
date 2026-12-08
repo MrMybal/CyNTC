@@ -84,6 +84,21 @@ struct FullMultiDecompressOptions {
     std::vector<TileOutputTarget> outputs;
 };
 
+// What the commands of one Mode C decode (prepareFullPack / recordFullPack) use until the GPU has
+// executed them: the output images, a block scratch buffer per output and a descriptor set of the
+// decompressor. The host moves the images out (they are its own then: destroy them with
+// VulkanRuntime::destroyCompressedImage), and calls TileDecompressor::releaseJob once the work
+// completed (fence, timeline semaphore, frame index: CyNTC never waits here).
+struct FullDecodeJob {
+    std::vector<GpuCompressedImage> images;  // one per output, SHADER_READ_ONLY_OPTIMAL after the work
+    FullMultiDecompressOptions options{};    // resolved: options.outputs is never empty
+    uint32_t base_width = 0;
+    uint32_t base_height = 0;
+    uint32_t num_mips = 0;
+    std::array<GpuBuffer, kMaxFusedOutputs> scratch{};
+    VkDescriptorSet set = VK_NULL_HANDLE;
+};
+
 // Block size (4 or 6 px) and bytes per block of an output (0 when the format is invalid).
 uint32_t tileOutputBlockDim(const TileOutputTarget& ot) noexcept;
 uint32_t tileOutputBlockBytes(const GpuAsset& asset, const TileOutputTarget& ot) noexcept;
@@ -92,9 +107,13 @@ uint32_t tileOutputBlockBytes(const GpuAsset& asset, const TileOutputTarget& ot)
 // Latent Grids -> CyNNL MLP (FP16 / DP4a / VK_KHR_cooperative_matrix) -> 1..4 parallel BC1..BC7 or ASTC 4x4/6x6 outputs!
 // Zero intermediate RGBA texture in VRAM.
 //
-// The synchronous helpers (decompressFull*, decompress*ToBlockBuffer*) submit through a cached
-// fence ring (cynnl::vk::SubmitContext) and wait only for their own submission; scratch buffers and
-// the timestamp query pool are kept per decompressor and grown on demand. Not thread-safe.
+// In a frame, the host records everything: cmdDecompressTile* (Mode B) and, for Mode C,
+// prepareFullPack (creates the images, scratch and descriptor set; no GPU work) + recordFullPack
+// (records into the host's command buffer) + releaseJob (once the GPU is done). Nothing is
+// submitted or waited on by CyNTC.
+// The synchronous helpers (decompressFull*, decompress*ToBlockBuffer*: tools, tests, benchmarks)
+// are built on the same code and give the same bits; they submit through a cached fence ring
+// (cynnl::vk::SubmitContext) and wait only for their own submission. Not thread-safe.
 // Destroy the decompressor before the command pools / queues passed to it.
 class TileDecompressor {
 public:
@@ -138,6 +157,22 @@ public:
         const GpuAsset& asset,
         const TileMultiOutputParams& params,
         std::string* out_error = nullptr) const;
+
+    // Mode C recorded by the host (see FullDecodeJob). recordFullPack starts with a barrier from any
+    // earlier write (an asset upload recorded before) and ends with the images in
+    // SHADER_READ_ONLY_OPTIMAL, visible to every later shader stage of the same queue.
+    bool prepareFullPack(
+        const GpuAsset& asset,
+        const FullMultiDecompressOptions& options,
+        FullDecodeJob& out_job,
+        std::string* out_error = nullptr) const;
+    bool recordFullPack(
+        VkCommandBuffer cmd,
+        const GpuAsset& asset,
+        const FullDecodeJob& job,
+        std::string* out_error = nullptr) const;
+    // Frees the job's scratch buffers, descriptor set and the images still in job.images.
+    void releaseJob(FullDecodeJob& job) const;
 
     // Mode C (single output): Decompress entire texture (or dynamic upscale) into native BCn or ASTC VkImage
     bool decompressFullTextureToImage(

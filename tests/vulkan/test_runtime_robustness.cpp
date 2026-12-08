@@ -74,25 +74,29 @@ cyntc::CntcAsset encodeLdr(uint32_t w, uint32_t h, cyntc::EncodeBackend backend 
 // Records `record` into a one-time command buffer of `pool`, submits it to `queue` with a fence and waits.
 bool submitOnce(cyntc::test::VkTestContext& ctx, VkQueue queue, VkCommandPool pool,
                 const std::function<bool(VkCommandBuffer)>& record) {
-    VkCommandBufferAllocateInfo cbai{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
+    VkCommandBufferAllocateInfo cbai{};
+    cbai.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
     cbai.commandPool = pool;
     cbai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
     cbai.commandBufferCount = 1;
     VkCommandBuffer cmd = VK_NULL_HANDLE;
     if (vkAllocateCommandBuffers(ctx.device, &cbai, &cmd) != VK_SUCCESS) return false;
 
-    VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+    VkCommandBufferBeginInfo bi{};
+    bi.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
     bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     bool ok = vkBeginCommandBuffer(cmd, &bi) == VK_SUCCESS;
     const bool recorded = ok && record(cmd);
     ok = (vkEndCommandBuffer(cmd) == VK_SUCCESS) && ok && recorded;
 
     if (ok) {
-        VkFenceCreateInfo fci{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+        VkFenceCreateInfo fci{};
+        fci.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
         VkFence fence = VK_NULL_HANDLE;
         ok = vkCreateFence(ctx.device, &fci, nullptr, &fence) == VK_SUCCESS;
         if (ok) {
-            VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+            VkSubmitInfo si{};
+            si.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
             si.commandBufferCount = 1;
             si.pCommandBuffers = &cmd;
             ok = vkQueueSubmit(queue, 1, &si, fence) == VK_SUCCESS &&
@@ -135,26 +139,6 @@ ModeARun runModeA(cyntc::test::VkTestContext& ctx, const cyntc::runtime::ModeAPi
     std::memcpy(run.pixels.data(), mapped, count * sizeof(float));
     vkUnmapMemory(ctx.device, out_buf.memory);
     return run;
-}
-
-cyntc::runtime::RuntimeCreateInfo makeRuntimeInfo(const cyntc::test::VkTestContext& ctx,
-                                                  cynnl::vk::DeviceRequirements& req) {
-    cyntc::runtime::RuntimeCreateInfo rci{};
-    rci.instance = ctx.instance;
-    rci.physical_device = ctx.physical_device;
-    rci.device = ctx.device;
-    rci.get_instance_proc_addr = vkGetInstanceProcAddr;
-    rci.get_device_proc_addr = vkGetDeviceProcAddr;
-    rci.compute_queue_family = ctx.compute_queue_family;
-    rci.enabled_feature_chain = req.featureChain();
-    rci.enabled_extension_names = req.extensions.data();
-    rci.enabled_extension_count = static_cast<uint32_t>(req.extensions.size());
-    rci.enable_coop_matrix = req.useCoopMat;
-    rci.enable_coop_vector = req.useCoopVec;
-    rci.enable_subgroup_size_control = (req.features13.subgroupSizeControl == VK_TRUE) &&
-                                       (req.features13.computeFullSubgroups == VK_TRUE);
-    rci.enable_buffer_device_address = (req.features12.bufferDeviceAddress == VK_TRUE);
-    return rci;
 }
 
 } // namespace
@@ -479,11 +463,7 @@ TEST_CASE("Runtime capabilities follow the ENABLED features (chain + opt-out fla
 
     // 1. Opt-out flag: same device, textureCompressionBC declared as not enabled.
     {
-        auto req_res = cyntc::runtime::queryRuntimeDeviceRequirements(ctx.instance, ctx.physical_device, {},
-                                                                      vkGetInstanceProcAddr);
-        REQUIRE(req_res.ok());
-        auto req = req_res.value();
-        auto rci = makeRuntimeInfo(ctx, req);
+        auto rci = ctx.runtimeInfo();
         rci.enable_texture_compression_bc = false;
         cyntc::runtime::VulkanRuntime rt;
         REQUIRE_MESSAGE(rt.init(rci, &err), err);
@@ -532,7 +512,11 @@ TEST_CASE("Runtime capabilities follow the ENABLED features (chain + opt-out fla
         req.features2.features.textureCompressionBC = VK_FALSE;
         req.features2.features.textureCompressionASTC_LDR = VK_FALSE;
         req.features13.shaderIntegerDotProduct = VK_FALSE;
-        auto rci = makeRuntimeInfo(ctx, req); // re-links featureChain()
+        // CyNNL reads the chain for its paths (DP4a), the runtime for the compression features.
+        auto cynnl_res = ctx.createCynnlContext(req.featureChain(), ctx.force_common, ctx.force_common);
+        REQUIRE_MESSAGE(cynnl_res.ok(), cynnl_res.status().message);
+        auto rci = ctx.runtimeInfo(cynnl_res.value());
+        rci.enabled_feature_chain = req.featureChain();
         cyntc::runtime::VulkanRuntime rt;
         REQUIRE_MESSAGE(rt.init(rci, &err), err);
         const auto& caps = rt.capabilities();
@@ -555,21 +539,43 @@ TEST_CASE("Runtime capabilities follow the ENABLED features (chain + opt-out fla
         rt.shutdown();
     }
 
-    // 3. Without a chain the opt-out flags are the only source (DP4a opt-out).
+    // 3. Without a chain the opt-out flags are the only source.
     {
-        auto req_res = cyntc::runtime::queryRuntimeDeviceRequirements(ctx.instance, ctx.physical_device, {},
-                                                                      vkGetInstanceProcAddr);
-        REQUIRE(req_res.ok());
-        auto req = req_res.value();
-        auto rci = makeRuntimeInfo(ctx, req);
+        auto rci = ctx.runtimeInfo();
         rci.enabled_feature_chain = nullptr;
-        rci.enable_dp4a = false;
         cyntc::runtime::VulkanRuntime rt;
         REQUIRE_MESSAGE(rt.init(rci, &err), err);
-        CHECK_FALSE(rt.capabilities().enabled_features_known);
-        CHECK_FALSE(rt.capabilities().supports_dp4a);
         CHECK(rt.capabilities().supports_bc_textures == ctx.runtime.capabilities().supports_bc_textures);
+        CHECK(rt.capabilities().supports_dp4a == ctx.runtime.capabilities().supports_dp4a);
         rt.shutdown();
+    }
+
+    // 4. The host forces the common path (ExternalVkContext::disableCooperativeVector/Matrix).
+    {
+        auto cynnl_res = ctx.createCynnlContext(ctx.requirements.featureChain(), true, true);
+        REQUIRE_MESSAGE(cynnl_res.ok(), cynnl_res.status().message);
+        cyntc::runtime::VulkanRuntime rt;
+        REQUIRE_MESSAGE(rt.init(ctx.runtimeInfo(cynnl_res.value()), &err), err);
+        CHECK_FALSE(rt.capabilities().supports_coop_vector);
+        CHECK_FALSE(rt.capabilities().supports_coop_matrix);
+        cyntc::runtime::ModeAPipeline pipe;
+        REQUIRE_MESSAGE(pipe.init(rt, &err), err);
+        CHECK(pipe.resolveBackend(ModeABackend::Auto) != ModeABackend::CoopVec);
+        cyntc::runtime::TileDecompressor d;
+        REQUIRE_MESSAGE(d.init(rt, &err), err);
+        CHECK(d.resolveBackend(ModeABackend::Auto) != ModeABackend::CoopMat);
+        d.shutdown();
+        pipe.shutdown();
+        rt.shutdown();
+    }
+
+    // 5. Without the context the runtime does not start.
+    {
+        cyntc::runtime::RuntimeCreateInfo rci{};
+        cyntc::runtime::VulkanRuntime rt;
+        std::string e;
+        CHECK_FALSE(rt.init(rci, &e));
+        CHECK_FALSE(e.empty());
     }
 }
 
@@ -744,7 +750,8 @@ TEST_CASE("Mode B SVT streaming is asynchronous (tickets, overlap, readback matc
                                              VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
                                              rb, &err), err);
     REQUIRE(submitOnce(ctx, ctx.async_compute_queue, ctx.async_command_pool, [&](VkCommandBuffer cmd) {
-        VkImageMemoryBarrier b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+        VkImageMemoryBarrier b{};
+        b.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
         b.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_SHADER_READ_BIT;
         b.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
         b.oldLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
@@ -765,7 +772,8 @@ TEST_CASE("Mode B SVT streaming is asynchronous (tickets, overlap, readback matc
         b.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
         vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0,
                              0, nullptr, 0, nullptr, 1, &b);
-        VkBufferMemoryBarrier hb{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};
+        VkBufferMemoryBarrier hb{};
+        hb.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
         hb.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
         hb.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
         hb.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;

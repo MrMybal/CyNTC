@@ -1,56 +1,48 @@
-include(FetchContent)
+# Third-party code lives in third_party/ with its licence (third_party/README.md): configuring
+# downloads nothing, so FETCHCONTENT_FULLY_DISCONNECTED=ON works out of the box.
+# Every directory can be pointed elsewhere (CYNTC_<NAME>_DIR); a target defined before CyNTC is
+# configured (nlohmann_json::nlohmann_json, doctest::doctest) is used as it is.
 
-set(FETCHCONTENT_QUIET OFF)
+set(CYNTC_THIRD_PARTY_DIR "${CMAKE_CURRENT_LIST_DIR}/../third_party")
+get_filename_component(CYNTC_THIRD_PARTY_DIR "${CYNTC_THIRD_PARTY_DIR}" ABSOLUTE)
 
-# nlohmann/json (MIT)
-FetchContent_Declare(
-    nlohmann_json
-    GIT_REPOSITORY https://github.com/nlohmann/json.git
-    GIT_TAG v3.11.3
-    GIT_SHALLOW TRUE
-)
+set(CYNTC_NLOHMANN_JSON_DIR "${CYNTC_THIRD_PARTY_DIR}/nlohmann_json/include" CACHE PATH
+    "Directory containing nlohmann/json.hpp")
+set(CYNTC_STB_DIR "${CYNTC_THIRD_PARTY_DIR}/stb" CACHE PATH
+    "Directory containing stb_image.h and stb_image_write.h")
+set(CYNTC_TINYEXR_DIR "${CYNTC_THIRD_PARTY_DIR}/tinyexr" CACHE PATH
+    "Directory containing tinyexr.h")
+set(CYNTC_DOCTEST_DIR "${CYNTC_THIRD_PARTY_DIR}/doctest" CACHE PATH
+    "Directory containing doctest/doctest.h")
 
-# stb (MIT / Public Domain). stb has no release tags: pin an exact commit so every configure
-# fetches the same sources (a commit hash cannot be fetched shallowly).
-FetchContent_Declare(
-    stb
-    GIT_REPOSITORY https://github.com/nothings/stb.git
-    GIT_TAG 6b5799bae8a1fe3792691ef4b72ae26434c3e799
-    GIT_SHALLOW FALSE
-)
+function(_cyntc_require_file path var)
+    if(NOT EXISTS "${path}")
+        message(FATAL_ERROR "CyNTC: ${path} not found (${var})")
+    endif()
+endfunction()
 
-# tinyexr (BSD-3-Clause)
-FetchContent_Declare(
-    tinyexr
-    GIT_REPOSITORY https://github.com/syoyo/tinyexr.git
-    GIT_TAG v1.0.9
-    GIT_SHALLOW TRUE
-)
-
-# doctest (MIT)
-if(CYNTC_BUILD_TESTS)
-    FetchContent_Declare(
-        doctest
-        GIT_REPOSITORY https://github.com/doctest/doctest.git
-        GIT_TAG v2.4.11
-        GIT_SHALLOW TRUE
-    )
+# nlohmann/json (MIT) - encoder configuration and reports
+if(NOT TARGET nlohmann_json::nlohmann_json)
+    _cyntc_require_file("${CYNTC_NLOHMANN_JSON_DIR}/nlohmann/json.hpp" CYNTC_NLOHMANN_JSON_DIR)
+    add_library(cyntc_nlohmann_json INTERFACE)
+    target_include_directories(cyntc_nlohmann_json SYSTEM INTERFACE "${CYNTC_NLOHMANN_JSON_DIR}")
+    add_library(nlohmann_json::nlohmann_json ALIAS cyntc_nlohmann_json)
 endif()
 
-set(JSON_BuildTests OFF CACHE INTERNAL "")
-set(JSON_Install OFF CACHE INTERNAL "")
-FetchContent_MakeAvailable(nlohmann_json)
-
-FetchContent_Populate(stb)
+# stb_image / stb_image_write (MIT or public domain) - encoder image I/O
+_cyntc_require_file("${CYNTC_STB_DIR}/stb_image.h" CYNTC_STB_DIR)
 add_library(cyntc_stb INTERFACE)
-target_include_directories(cyntc_stb INTERFACE "${stb_SOURCE_DIR}")
+target_include_directories(cyntc_stb SYSTEM INTERFACE "${CYNTC_STB_DIR}")
 
-FetchContent_Populate(tinyexr)
+# tinyexr (BSD-3-Clause) - encoder EXR input; uses stb_image's zlib (no miniz)
+_cyntc_require_file("${CYNTC_TINYEXR_DIR}/tinyexr.h" CYNTC_TINYEXR_DIR)
 add_library(cyntc_tinyexr INTERFACE)
-target_include_directories(cyntc_tinyexr INTERFACE "${tinyexr_SOURCE_DIR}" "${tinyexr_SOURCE_DIR}/deps/miniz")
+target_include_directories(cyntc_tinyexr SYSTEM INTERFACE "${CYNTC_TINYEXR_DIR}")
 
-if(CYNTC_BUILD_TESTS)
-    set(DOCTEST_WITH_TESTS OFF CACHE INTERNAL "")
-    set(DOCTEST_WITH_MAIN_IN_STATIC_LIB OFF CACHE INTERNAL "")
-    FetchContent_MakeAvailable(doctest)
+# doctest (MIT) - tests only
+if(CYNTC_BUILD_TESTS AND NOT TARGET doctest::doctest)
+    _cyntc_require_file("${CYNTC_DOCTEST_DIR}/doctest/doctest.h" CYNTC_DOCTEST_DIR)
+    add_library(cyntc_doctest INTERFACE)
+    target_include_directories(cyntc_doctest SYSTEM INTERFACE "${CYNTC_DOCTEST_DIR}")
+    add_library(doctest::doctest ALIAS cyntc_doctest)
 endif()

@@ -36,3 +36,4 @@ __pycache__/
 # Documentation images belong to the published manual
 !Documentation/DocData/assets/**/*.png
 !.CyDocBuild/assets/**/*.png
+/rapport-cynnl-0.4.fr.md

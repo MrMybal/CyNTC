@@ -226,21 +226,24 @@ TEST_CASE("Phase 3: Hardware Accelerations parity (VK_KHR_cooperative_matrix & V
         VkDescriptorSet ds = mode_a.allocateAndUpdateSet(gpu_asset, out_buf.buffer, true);
         REQUIRE(ds != VK_NULL_HANDLE);
 
-        VkCommandBufferAllocateInfo cbai{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
+        VkCommandBufferAllocateInfo cbai{};
+        cbai.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
         cbai.commandPool = ctx.command_pool;
         cbai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
         cbai.commandBufferCount = 1;
         VkCommandBuffer cmd = VK_NULL_HANDLE;
         vkAllocateCommandBuffers(ctx.device, &cbai, &cmd);
 
-        VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+        VkCommandBufferBeginInfo bi{};
+        bi.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
         bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
         vkBeginCommandBuffer(cmd, &bi);
         cyntc::runtime::ModeADispatchParams dp{W, H, 0, 4, cyntc::runtime::ModeABackend::CoopVec};
         mode_a.cmdDispatch(cmd, ds, dp);
         vkEndCommandBuffer(cmd);
 
-        VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+        VkSubmitInfo si{};
+        si.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
         si.commandBufferCount = 1;
         si.pCommandBuffers = &cmd;
         vkQueueSubmit(ctx.compute_queue, 1, &si, VK_NULL_HANDLE);

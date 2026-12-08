@@ -60,13 +60,15 @@ double benchmarkModeA(
     const bool use_cv = (backend == cyntc::runtime::ModeABackend::CoopVec);
     VkDescriptorSet ds = pipe.allocateAndUpdateSet(view_asset, out_buf.buffer, use_cv);
 
-    VkQueryPoolCreateInfo qpci{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
+    VkQueryPoolCreateInfo qpci{};
+    qpci.sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO;
     qpci.queryType = VK_QUERY_TYPE_TIMESTAMP;
     qpci.queryCount = 2;
     VkQueryPool qp = VK_NULL_HANDLE;
     vkCreateQueryPool(ctx.device, &qpci, nullptr, &qp);
 
-    VkCommandBufferAllocateInfo cbai{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
+    VkCommandBufferAllocateInfo cbai{};
+    cbai.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
     cbai.commandPool = ctx.command_pool;
     cbai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
     cbai.commandBufferCount = 1;
@@ -76,7 +78,8 @@ double benchmarkModeA(
     cyntc::runtime::ModeADispatchParams dp{width, height, 0, out_stride, backend, use_optimal_layout};
 
     auto runOnce = [&](bool record_ts) {
-        VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+        VkCommandBufferBeginInfo bi{};
+        bi.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
         bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
         vkBeginCommandBuffer(cmd, &bi);
         if (record_ts) {
@@ -86,7 +89,8 @@ double benchmarkModeA(
         pipe.cmdDispatch(cmd, ds, dp);
         if (record_ts) vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, qp, 1);
         vkEndCommandBuffer(cmd);
-        VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+        VkSubmitInfo si{};
+        si.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
         si.commandBufferCount = 1;
         si.pCommandBuffers = &cmd;
         vkQueueSubmit(ctx.compute_queue, 1, &si, VK_NULL_HANDLE);
@@ -138,13 +142,15 @@ double benchmarkModeBTileUs(
     const bool use_cm = (decomp.resolveBackend(backend, arm_fmt == cyntc::ArmFormat::ASTC_6x6) == cyntc::runtime::ModeABackend::CoopMat);
     VkDescriptorSet ds = decomp.allocateAndUpdateSet(gpu_asset, out_buf.buffer, use_cm);
 
-    VkQueryPoolCreateInfo qpci{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
+    VkQueryPoolCreateInfo qpci{};
+    qpci.sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO;
     qpci.queryType = VK_QUERY_TYPE_TIMESTAMP;
     qpci.queryCount = 2;
     VkQueryPool qp = VK_NULL_HANDLE;
     vkCreateQueryPool(ctx.device, &qpci, nullptr, &qp);
 
-    VkCommandBufferAllocateInfo cbai{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
+    VkCommandBufferAllocateInfo cbai{};
+    cbai.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
     cbai.commandPool = ctx.async_command_pool;
     cbai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
     cbai.commandBufferCount = 1;
@@ -162,7 +168,8 @@ double benchmarkModeBTileUs(
     tp.use_bc7_hints = use_hints;
 
     auto runOnce = [&](bool record_ts) {
-        VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+        VkCommandBufferBeginInfo bi{};
+        bi.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
         bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
         vkBeginCommandBuffer(cmd, &bi);
         if (record_ts) {
@@ -172,7 +179,8 @@ double benchmarkModeBTileUs(
         decomp.cmdDecompressTileToBlocks(cmd, ds, gpu_asset, tp);
         if (record_ts) vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, qp, 1);
         vkEndCommandBuffer(cmd);
-        VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+        VkSubmitInfo si{};
+        si.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
         si.commandBufferCount = 1;
         si.pCommandBuffers = &cmd;
         vkQueueSubmit(ctx.async_compute_queue, 1, &si, VK_NULL_HANDLE);
@@ -222,13 +230,15 @@ double benchmarkModeBMultiPbrUs(
     const bool use_cm = (decomp.resolveBackend(backend, false) == cyntc::runtime::ModeABackend::CoopMat);
     VkDescriptorSet ds = decomp.allocateAndUpdateMultiSet(gpu_asset, handles, use_cm);
 
-    VkQueryPoolCreateInfo qpci{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
+    VkQueryPoolCreateInfo qpci{};
+    qpci.sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO;
     qpci.queryType = VK_QUERY_TYPE_TIMESTAMP;
     qpci.queryCount = 2;
     VkQueryPool qp = VK_NULL_HANDLE;
     vkCreateQueryPool(ctx.device, &qpci, nullptr, &qp);
 
-    VkCommandBufferAllocateInfo cbai{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
+    VkCommandBufferAllocateInfo cbai{};
+    cbai.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
     cbai.commandPool = ctx.async_command_pool;
     cbai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
     cbai.commandBufferCount = 1;
@@ -248,7 +258,8 @@ double benchmarkModeBMultiPbrUs(
     }
 
     auto runOnce = [&](bool record_ts) {
-        VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+        VkCommandBufferBeginInfo bi{};
+        bi.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
         bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
         vkBeginCommandBuffer(cmd, &bi);
         if (record_ts) {
@@ -258,7 +269,8 @@ double benchmarkModeBMultiPbrUs(
         decomp.cmdDecompressTileMultiOutput(cmd, ds, gpu_asset, mp);
         if (record_ts) vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, qp, 1);
         vkEndCommandBuffer(cmd);
-        VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+        VkSubmitInfo si{};
+        si.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
         si.commandBufferCount = 1;
         si.pCommandBuffers = &cmd;
         vkQueueSubmit(ctx.async_compute_queue, 1, &si, VK_NULL_HANDLE);

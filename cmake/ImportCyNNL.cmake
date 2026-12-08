@@ -1,15 +1,15 @@
-# Imports CyNNL (>= 0.3) without modifying any file inside the CyNNL repository.
+# Imports CyNNL (>= 0.4) without modifying any file inside the CyNNL repository.
 #
 # Two supported ways, both exposing cynnl::core (and cynnl::vk + cynnl::volk when Vulkan is on):
 #   - Default: add_subdirectory(${CYNNL_DIR}) builds CyNNL inside this build tree, with the same
 #     generator, configuration and runtime library as CyNTC (incremental rebuilds, multi-config safe).
-#   - -DCYNTC_FIND_CYNNL_PACKAGE=ON: find_package(CyNNL 0.3 CONFIG) uses an installed CyNNL
+#   - -DCYNTC_FIND_CYNNL_PACKAGE=ON: find_package(CyNNL 0.4 CONFIG) uses an installed CyNNL
 #     (pass -DCyNNL_DIR=<prefix>/lib/cmake/CyNNL or CMAKE_PREFIX_PATH).
 #
 # CyNNL also provides the Slang toolchain used for CyNTC shaders (cynnl_add_slang_shader,
 # pinned and hash-checked slangc, public modules for `import cynnl;`).
 
-set(CYNTC_CYNNL_MIN_VERSION 0.3.0)
+set(CYNTC_CYNNL_MIN_VERSION 0.4.0)
 
 option(CYNTC_FIND_CYNNL_PACKAGE "Use an installed CyNNL package (find_package) instead of add_subdirectory" OFF)
 set(CYNNL_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../CyNNL" CACHE PATH "Path to the CyNNL source repository (add_subdirectory mode)")
@@ -41,6 +41,16 @@ else()
     set(CYNNL_BUILD_BENCHMARKS OFF CACHE BOOL "" FORCE)
     set(CYNNL_INSTALL OFF CACHE BOOL "" FORCE)
     add_subdirectory("${CYNNL_DIR_ABS}" "${CMAKE_BINARY_DIR}/_cynnl" EXCLUDE_FROM_ALL)
+    # A Cyngine tier (CyngineBuild.cmake) also applies to the CyNNL code compiled here: CyNNL only
+    # accepts CYNNL_CYNGINE_TIER as a top-level project.
+    foreach(_t cynnl_core cynnl_vk cynnl_volk cynnl_vk_headless)
+        if(TARGET ${_t})
+            get_target_property(_type ${_t} TYPE)
+            if(NOT _type STREQUAL "INTERFACE_LIBRARY")
+                cyntc_apply_cyngine_tier(${_t})
+            endif()
+        endif()
+    endforeach()
 
     get_property(_cynnl_version DIRECTORY "${CYNNL_DIR_ABS}" PROPERTY VERSION)
     if(NOT _cynnl_version)

@@ -1,9 +1,10 @@
 #include <cyntc/core/bc7_hints.hpp>
 
+#include <cynnl/core/thread_pool.hpp>
+
 #include <algorithm>
 #include <cmath>
 #include <cstring>
-#include <thread>
 
 namespace cyntc {
 
@@ -270,11 +271,9 @@ std::vector<uint8_t> computeBc7HintsCpu(
     const uint32_t by = (height + 3u) / 4u;
     std::vector<uint8_t> hints(static_cast<size_t>(bx) * by, 0u);
 
-    const uint32_t num_threads = std::min<uint32_t>(std::max(1u, std::thread::hardware_concurrency()), std::max(1u, by));
-
-    auto worker = [&](uint32_t tid) {
-        const uint32_t y0 = (by * tid) / num_threads;
-        const uint32_t y1 = (by * (tid + 1u)) / num_threads;
+    // Rows of blocks in parallel on CyNNL's executor (the host's when it installed one: CyNTC
+    // creates no thread). Each block is independent: the result does not depend on the split.
+    cynnl::parallelFor(by, [&](uint32_t y0, uint32_t y1, uint32_t) {
         float blk[16][4]{};
 
         for (uint32_t gy = y0; gy < y1; ++gy) {
@@ -311,16 +310,7 @@ std::vector<uint8_t> computeBc7HintsCpu(
                 hints[static_cast<size_t>(gy) * bx + gx] = best_hint;
             }
         }
-    };
-
-    if (num_threads <= 1) {
-        worker(0);
-    } else {
-        std::vector<std::thread> threads;
-        threads.reserve(num_threads);
-        for (uint32_t t = 0; t < num_threads; ++t) threads.emplace_back(worker, t);
-        for (auto& th : threads) th.join();
-    }
+    }, /*minGrain=*/4u);
     return hints;
 }
 

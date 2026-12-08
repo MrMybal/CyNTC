@@ -1,6 +1,18 @@
-# CyNTC 0.1.0
+# CyNTC 0.2.0
 
 This source snapshot uses the version declared in `CMakeLists.txt`. It is distributed as source; no binary release is linked from the README and no stability designation is established by this version number.
+
+## Changes in 0.2.0
+
+- **CyNNL 0.4.0 or later** is required (`cmake/ImportCyNNL.cmake`, CI pinned to CyNNL `4b3812b8`).
+- **One Vulkan context, the host's**: `RuntimeCreateInfo` takes the `cynnl::vk::VkContext` the host created (`ExternalVkContext`) instead of raw handles; the runtime creates no instance, device or context. Its allocation callbacks and pipeline cache are used for every Vulkan object, and device memory is counted in `VkContext::deviceMemoryStats()`. `disableCooperativeVector` / `disableCooperativeMatrix` force the common path.
+- **Record forms** for every per-frame operation, writing into the host's command buffer with host-owned staging (`cynnl::vk::StagingRange`), with no submission or wait: `createAsset` + `recordAssetUpload`; `prepareFullPack` + `recordFullPack` + `releaseJob` (Mode C); `SvtPageCache::beginFrame` + `recordStreamTile` with per-frame scratch regions (`SvtCacheCreateInfo::frames_in_flight`, `max_tiles_per_frame`). The synchronous helpers (`uploadAsset`, `decompressFull*`, `streamTileAsync`) remain for tools, tests and benchmarks and wait on their own fence only.
+- **SPIR-V outside the binary**: every compute program is written to `CYNTC_SPIRV_OUTPUT_DIR`; with `CYNTC_EMBED_SPIRV=OFF` the runtime reads it through `cyntc::runtime::ShaderLibrary` (a directory or bytes given by the host, checked by name and content). The program list is in `docs/BuildManifest.md`.
+- **Inline sampling** from the host's shaders: `shaders/public/cyntc_inline.slang` and `cyntc_inline_coopvec.slang` evaluate an asset from bound buffers or from device addresses (`VulkanRuntime::inlineAddresses`), with the same interface for both forms; `VulkanRuntime::inlineFlags` says whether the CoopVec weights are ready. Mode A itself runs through these functions, and tests check bit-for-bit parity.
+- FP16 tile programs no longer declare the integer dot-product capability (the DP4a evaluator is selected by type, not by a run-time flag).
+- BC7 hint generation and the CPU paths run their parallel work through `cynnl::parallelFor` (the host's executor when installed); CyNTC creates no thread.
+- Third-party code (nlohmann/json, stb, TinyEXR, doctest) is vendored in `third_party/`; configuring downloads nothing (except `slangc` when `CYNTC_FETCH_SLANG=ON`).
+- `CYNTC_CYNGINE_TIER=<Debug|Development|Test|Shipping>` reproduces the Cyngine build tiers with the engine's toolchain (clang-cl/clang, warnings as errors); `docs/BuildManifest.md` records sources, definitions, programs and the conditions the code follows.
 
 ## Included capabilities
 
@@ -25,7 +37,9 @@ This source snapshot uses the version declared in `CMakeLists.txt`. It is distri
 
 - Cooperative operations and native compressed-format sampling depend on enabled device features and format support.
 - ASTC 6×6 reconstruction uses the FP16/DP4a path; cooperative-matrix acceleration is not used for that format.
-- Integrations must manage Vulkan device ownership, synchronization and resource lifetimes.
+- The host owns the Vulkan device, the CyNNL context, synchronization and the lifetime of staging and command buffers given to the record forms.
+- The GPU encoder is an offline tool: it still creates its own Vulkan device and context.
+- Lavapipe (and other drivers without an accelerated packed 4×8-bit dot product) runs the FP16 path, not DP4a.
 - CMake exposes build-tree aliases; there is no installed `find_package(CyNTC)` export.
 - Cluster training is exposed through the C++ API, not a dedicated CLI command.
 - The JSON loader accepts a subset of the full C++ configuration; see the manual for supported fields.
