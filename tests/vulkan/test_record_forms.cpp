@@ -96,6 +96,128 @@ std::vector<uint8_t> readHostBuffer(cyntc::test::VkTestContext& ctx, const cyntc
 
 constexpr VkMemoryPropertyFlags kHostMemory = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
 
+#ifdef VK_NV_COOPERATIVE_VECTOR_EXTENSION_NAME
+// The weight conversion of recordAssetUpload (vkCmdConvertCooperativeVectorMatrixNV) is neither a
+// transfer nor a compute shader: it runs in a pipeline stage of its own. The test gives CyNNL a
+// vkGetInstanceProcAddr that wraps vkCmdPipelineBarrier2 and the conversion, records the upload,
+// and checks the barrier just before the conversion (copies -> conversion) and the one just after
+// it (conversion -> any later use) name that stage, or every stage. Validation layers are not
+// needed: the stage masks are read as CyNTC recorded them.
+namespace barrier_spy {
+
+struct Event {
+    enum Kind : uint32_t { Barrier, Convert } kind = Barrier;
+    VkPipelineStageFlags2 src_stages = 0;
+    VkAccessFlags2 src_access = 0;
+    VkPipelineStageFlags2 dst_stages = 0;
+    VkAccessFlags2 dst_access = 0;
+};
+
+// Plain storage: nothing allocated, nothing kept at shutdown.
+constexpr uint32_t kMaxEvents = 64;
+Event g_events[kMaxEvents];
+uint32_t g_count = 0;
+bool g_overflow = false;
+bool g_recording = false;
+
+PFN_vkGetInstanceProcAddr g_real_gipa = nullptr;
+PFN_vkGetDeviceProcAddr g_real_gdpa = nullptr;
+PFN_vkCmdPipelineBarrier2 g_real_barrier2 = nullptr;
+PFN_vkCmdPipelineBarrier2 g_real_barrier2_khr = nullptr;
+PFN_vkCmdConvertCooperativeVectorMatrixNV g_real_convert = nullptr;
+
+void push(const Event& e) {
+    if (!g_recording) return;
+    if (g_count == kMaxEvents) {
+        g_overflow = true;
+        return;
+    }
+    g_events[g_count++] = e;
+}
+
+void logDependency(const VkDependencyInfo* info) {
+    if (info == nullptr) return;
+    // Every barrier of the dependency, folded: CyNNL's memoryBarrier records one global barrier.
+    Event e{};
+    for (uint32_t i = 0; i < info->memoryBarrierCount; ++i) {
+        const auto& b = info->pMemoryBarriers[i];
+        e.src_stages |= b.srcStageMask;
+        e.src_access |= b.srcAccessMask;
+        e.dst_stages |= b.dstStageMask;
+        e.dst_access |= b.dstAccessMask;
+    }
+    for (uint32_t i = 0; i < info->bufferMemoryBarrierCount; ++i) {
+        const auto& b = info->pBufferMemoryBarriers[i];
+        e.src_stages |= b.srcStageMask;
+        e.src_access |= b.srcAccessMask;
+        e.dst_stages |= b.dstStageMask;
+        e.dst_access |= b.dstAccessMask;
+    }
+    push(e);
+}
+
+void VKAPI_PTR barrier2(VkCommandBuffer cmd, const VkDependencyInfo* info) {
+    logDependency(info);
+    g_real_barrier2(cmd, info);
+}
+
+void VKAPI_PTR barrier2Khr(VkCommandBuffer cmd, const VkDependencyInfo* info) {
+    logDependency(info);
+    g_real_barrier2_khr(cmd, info);
+}
+
+void VKAPI_PTR convert(VkCommandBuffer cmd, uint32_t count, const VkConvertCooperativeVectorMatrixInfoNV* infos) {
+    Event e{};
+    e.kind = Event::Convert;
+    push(e);
+    g_real_convert(cmd, count, infos);
+}
+
+PFN_vkVoidFunction VKAPI_PTR getDeviceProcAddr(VkDevice device, const char* name) {
+    const PFN_vkVoidFunction real = g_real_gdpa(device, name);
+    if (real == nullptr || name == nullptr) return real;
+    if (std::strcmp(name, "vkCmdPipelineBarrier2") == 0) {
+        g_real_barrier2 = reinterpret_cast<PFN_vkCmdPipelineBarrier2>(real);
+        return reinterpret_cast<PFN_vkVoidFunction>(&barrier2);
+    }
+    if (std::strcmp(name, "vkCmdPipelineBarrier2KHR") == 0) {
+        g_real_barrier2_khr = reinterpret_cast<PFN_vkCmdPipelineBarrier2>(real);
+        return reinterpret_cast<PFN_vkVoidFunction>(&barrier2Khr);
+    }
+    if (std::strcmp(name, "vkCmdConvertCooperativeVectorMatrixNV") == 0) {
+        g_real_convert = reinterpret_cast<PFN_vkCmdConvertCooperativeVectorMatrixNV>(real);
+        return reinterpret_cast<PFN_vkVoidFunction>(&convert);
+    }
+    return real;
+}
+
+PFN_vkVoidFunction VKAPI_PTR getInstanceProcAddr(VkInstance instance, const char* name) {
+    if (name != nullptr && std::strcmp(name, "vkGetDeviceProcAddr") == 0) {
+        g_real_gdpa = reinterpret_cast<PFN_vkGetDeviceProcAddr>(g_real_gipa(instance, name));
+        return g_real_gdpa != nullptr ? reinterpret_cast<PFN_vkVoidFunction>(&getDeviceProcAddr) : nullptr;
+    }
+    return g_real_gipa(instance, name);
+}
+
+bool covers(VkPipelineStageFlags2 mask, VkPipelineStageFlags2 stage) {
+    return (mask & (stage | VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT)) != 0;
+}
+
+bool coversCopy(VkPipelineStageFlags2 mask) {
+    return covers(mask, VK_PIPELINE_STAGE_2_COPY_BIT | VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT);
+}
+
+bool hasWrite(VkAccessFlags2 access) {
+    return (access & (VK_ACCESS_2_MEMORY_WRITE_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT)) != 0;
+}
+
+bool hasRead(VkAccessFlags2 access) {
+    return (access & (VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_TRANSFER_READ_BIT)) != 0;
+}
+
+} // namespace barrier_spy
+#endif // VK_NV_COOPERATIVE_VECTOR_EXTENSION_NAME
+
 } // namespace
 
 TEST_CASE("ShaderLibrary: SPIR-V read from a directory, given by the host, checked by name and content") {
@@ -251,6 +373,89 @@ TEST_CASE("Recorded asset upload + Mode C decode in one host command buffer matc
     rt.destroyAsset(gpu_asset);
     rt.destroyAsset(ref_asset);
 }
+
+#ifdef VK_NV_COOPERATIVE_VECTOR_EXTENSION_NAME
+TEST_CASE("Recorded asset upload: the barriers around the weight conversion cover its pipeline stage") {
+    cyntc::test::VkTestContext ctx;
+    std::string err;
+    REQUIRE_MESSAGE(ctx.init(&err), err);
+    if (!ctx.runtime.capabilities().supports_coop_vec_optimal_layout) {
+        MESSAGE("no cooperative-vector optimal layout on this device / path: no weight conversion to check");
+        return;
+    }
+    namespace spy = barrier_spy;
+    spy::g_real_gipa = vkGetInstanceProcAddr; // volk's, as the test context gives it to CyNNL
+    spy::g_count = 0;
+    spy::g_overflow = false;
+    spy::g_recording = false;
+    // A CyNNL context whose device table goes through the spy (volkLoadDeviceTable).
+    auto spy_ctx = ctx.createCynnlContext(ctx.requirements.featureChain(), ctx.force_common, ctx.force_common,
+                                          &spy::getInstanceProcAddr);
+    // CyNNL left volk's loader pointers on the spy: give them back before anything else.
+    volkInitializeCustom(spy::g_real_gipa);
+    volkLoadInstanceOnly(ctx.instance);
+    REQUIRE_MESSAGE(spy_ctx.ok(), spy_ctx.status().message);
+    REQUIRE(spy::g_real_convert != nullptr);
+    REQUIRE((spy::g_real_barrier2 != nullptr || spy::g_real_barrier2_khr != nullptr));
+
+    {
+        cyntc::runtime::VulkanRuntime rt;
+        REQUIRE_MESSAGE(rt.init(ctx.runtimeInfo(spy_ctx.value()), &err), err);
+        const auto asset = encodeSmall(32, 32);
+        cyntc::runtime::GpuAsset gpu_asset{};
+        REQUIRE_MESSAGE(rt.createAsset(asset, gpu_asset, true, &err), err);
+        REQUIRE(gpu_asset.coopvec_optimal_layout);
+        cyntc::runtime::GpuBuffer staging{};
+        REQUIRE_MESSAGE(rt.createBuffer(gpu_asset.upload_staging_bytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, kHostMemory,
+                                        staging, &err), err);
+        void* mapped = nullptr;
+        REQUIRE(vkMapMemory(ctx.device, staging.memory, 0, VK_WHOLE_SIZE, 0, &mapped) == VK_SUCCESS);
+        cynnl::vk::StagingRange range{};
+        range.buffer = {staging.buffer, 0, staging.size};
+        range.mapped = mapped;
+
+        spy::g_recording = true;
+        const bool submitted = ctx.submitAndWait(ctx.compute_queue, ctx.command_pool, [&](VkCommandBuffer cmd) {
+            return rt.recordAssetUpload(cmd, asset, gpu_asset, range, &err);
+        });
+        spy::g_recording = false;
+        vkUnmapMemory(ctx.device, staging.memory);
+        rt.destroyBuffer(staging);
+        CHECK_MESSAGE(submitted, err);
+        REQUIRE_FALSE(spy::g_overflow);
+
+        // Exactly one conversion, with a barrier on each side.
+        uint32_t convert_at = spy::kMaxEvents;
+        uint32_t converts = 0;
+        for (uint32_t i = 0; i < spy::g_count; ++i) {
+            if (spy::g_events[i].kind == spy::Event::Convert) {
+                convert_at = i;
+                ++converts;
+            }
+        }
+        REQUIRE(converts == 1u);
+        REQUIRE(convert_at > 0u);
+        REQUIRE(convert_at + 1u < spy::g_count);
+        const spy::Event& before = spy::g_events[convert_at - 1u];
+        const spy::Event& after = spy::g_events[convert_at + 1u];
+        REQUIRE(before.kind == spy::Event::Barrier);
+        REQUIRE(after.kind == spy::Event::Barrier);
+        // Copies into the row-major weights -> the conversion that reads them.
+        CHECK(spy::coversCopy(before.src_stages));
+        CHECK(spy::hasWrite(before.src_access));
+        CHECK(spy::covers(before.dst_stages, VK_PIPELINE_STAGE_2_CONVERT_COOPERATIVE_VECTOR_MATRIX_BIT_NV));
+        CHECK(spy::hasRead(before.dst_access));
+        // The conversion's writes (weights in the device's layout) -> any later use.
+        CHECK(spy::covers(after.src_stages, VK_PIPELINE_STAGE_2_CONVERT_COOPERATIVE_VECTOR_MATRIX_BIT_NV));
+        CHECK(spy::coversCopy(after.src_stages));
+        CHECK(spy::hasWrite(after.src_access));
+        CHECK((after.dst_stages & VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT) != 0);
+
+        rt.destroyAsset(gpu_asset);
+        rt.shutdown();
+    }
+}
+#endif // VK_NV_COOPERATIVE_VECTOR_EXTENSION_NAME
 
 TEST_CASE("Mode B SVT record form: tiles recorded into the host's frame, per-frame scratch regions") {
     cyntc::test::VkTestContext ctx;

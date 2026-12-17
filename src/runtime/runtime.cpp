@@ -1186,7 +1186,13 @@ bool VulkanRuntime::recordAssetUpload(
     // Convert RowMajor FP16 weights -> hardware InferencingOptimal layout directly on GPU
     if (gpu_asset.coopvec_optimal_layout) {
         GpuAsset& g = gpu_asset;
-        cynnl_ctx_->barrierTransferToCompute(cmd);
+        // The conversion is neither a transfer nor a compute shader: it runs in a pipeline stage
+        // of its own (CONVERT_COOPERATIVE_VECTOR_MATRIX_BIT_NV). A barrier towards the compute
+        // stage did not order the copies above before it. Same barrier as CyNNL's own conversion
+        // (network_vk.cpp): every stage, valid whatever the device enabled.
+        cynnl_ctx_->memoryBarrier(cmd, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_WRITE_BIT,
+                                  VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+                                  VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT);
         std::vector<VkConvertCooperativeVectorMatrixInfoNV> cinfos(plan.num_layers);
         std::vector<size_t> dst_sizes(plan.num_layers);
         for (uint32_t l = 0; l < plan.num_layers; ++l) {
@@ -1214,9 +1220,11 @@ bool VulkanRuntime::recordAssetUpload(
     }
 #endif
     // Uploaded data -> any later use (compute, transfer, or the host's own shaders through
-    // cyntc_inline.slang) on this queue.
+    // cyntc_inline.slang) on this queue. The source is every stage, not transfer and compute
+    // only: the weights in the device's layout are written by the conversion above, which is
+    // neither.
     cynnl_ctx_->memoryBarrier(cmd,
-                              VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+                              VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
                               VK_ACCESS_2_MEMORY_WRITE_BIT,
                               VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
                               VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT);

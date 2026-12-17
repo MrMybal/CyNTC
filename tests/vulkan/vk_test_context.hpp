@@ -63,9 +63,12 @@ public:
     void shutdown();
 
     // A further CyNNL context on the same device (e.g. another feature chain, forced paths).
+    // `get_instance_proc_addr` (ExternalVkContext::getInstanceProcAddr): null for the loader's;
+    // a test gives its own to wrap device functions (CyNNL loads its device table through it).
     cynnl::Result<cynnl::vk::VkContext> createCynnlContext(const void* enabled_feature_chain,
                                                            bool disable_coop_vector,
-                                                           bool disable_coop_matrix) const;
+                                                           bool disable_coop_matrix,
+                                                           PFN_vkGetInstanceProcAddr get_instance_proc_addr = nullptr) const;
     // RuntimeCreateInfo on `cynnl` (or on this context's), with this context's shader source.
     cyntc::runtime::RuntimeCreateInfo runtimeInfo() const;
     cyntc::runtime::RuntimeCreateInfo runtimeInfo(const cynnl::vk::VkContext& context) const;

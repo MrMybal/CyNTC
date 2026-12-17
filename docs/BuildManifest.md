@@ -1,8 +1,8 @@
 # CyNTC build manifest
 
 What an engine that compiles CyNTC's sources itself (Cyngine does: it does not read CyNTC's CMake)
-needs to know. Kept up to date with every release; this one describes **CyNTC 0.2.0** on
-**CyNNL 0.4.0**.
+needs to know. Kept up to date with every release; this one describes **CyNTC 0.2.1**, checked on
+**CyNNL 0.4.1** (0.4.0 or later is accepted).
 
 ## Libraries and sources
 
@@ -20,7 +20,7 @@ generated except the SPIR-V (§3) and, when the SPIR-V is embedded, its headers.
 The engine's runtime needs `cyntc_core` + `cyntc_runtime` only.
 
 Tests: `tests/cpu/*.cpp` (`cyntc-tests-cpu`, 22 cases, no GPU) and `tests/vulkan/*.cpp`
-(`cyntc-tests-vulkan`, 25 cases; `CYNTC_TEST_FORCE_COMMON=1` forces the path without cooperative
+(`cyntc-tests-vulkan`, 26 cases; `CYNTC_TEST_FORCE_COMMON=1` forces the path without cooperative
 operations, `CYNTC_TEST_SHADER_LIBRARY=1` reads the SPIR-V from the build's folder). Benchmark:
 `benchmarks/bench_main.cpp` (optional).
 
@@ -128,7 +128,7 @@ with `tests/vulkan/shaders/cyntc_inline_parity*.slang`).
 
 ## 5. Dependencies
 
-CyNNL **0.4.0** (`cynnl_core`, `cynnl_vk`; `find_package(CyNNL 0.4)` or `add_subdirectory` of a
+CyNNL **0.4.0** or later, checked on 0.4.1 (`cynnl_core`, `cynnl_vk`; `find_package(CyNNL 0.4)` or `add_subdirectory` of a
 CyNNL source tree, `CYNNL_DIR`). No other Cy* library.
 
 Third-party code, all in `third_party/` with its licence (see `third_party/README.md`):

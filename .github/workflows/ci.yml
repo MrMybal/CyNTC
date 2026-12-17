@@ -6,9 +6,10 @@ on:
   pull_request:
 
 env:
-  # CyNNL is pinned to an exact commit (CyNNL 0.4.0, "Cyngine / Cyveyl 2.3.0 integration") so every
-  # run builds against the same library; bump it deliberately together with cmake/ImportCyNNL.cmake.
-  CYNNL_REF: 4b3812b8ad0faa3276dbea9f70422735d066866f
+  # CyNNL is pinned to an exact commit (CyNNL 0.4.1, "lazy pipelines, FP16 auto width limit, test
+  # host cache") so every run builds against the same library; bump it deliberately together with
+  # cmake/ImportCyNNL.cmake.
+  CYNNL_REF: 7f047a55d3abf91d0cb58737049c1eff28725754
 
 jobs:
   cpu-headless:

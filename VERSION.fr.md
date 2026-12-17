@@ -1,6 +1,11 @@
-# CyNTC 0.2.0
+# CyNTC 0.2.1
 
 Cette version source reprend le numéro déclaré dans `CMakeLists.txt`. Elle est distribuée sous forme de sources ; le README ne renvoie à aucune distribution binaire et ce numéro n’établit aucun statut de stabilité.
+
+## Changements de la 0.2.1
+
+- **Barrières autour de la conversion des poids** (`VulkanRuntime::recordAssetUpload`, périphériques qui offrent la disposition optimale des vecteurs coopératifs) : `vkCmdConvertCooperativeVectorMatrixNV` s’exécute dans un étage de pipeline à lui, ni transfert ni calcul. La barrière d’avant visait l’étage de calcul, celle d’après ne citait que transfert et calcul comme sources ; les deux portent maintenant sur tous les étages, comme celles qui entourent la conversion de CyNNL. Signalé par Cyngine. Test : `test_record_forms.cpp`, « the barriers around the weight conversion cover its pipeline stage », qui lit les masques d’étages enregistrés au travers d’une table de fonctions enveloppée.
+- Vérifiée sur **CyNNL 0.4.1** (CI fixée sur `7f047a55`) ; CyNNL 0.4.0 ou ultérieur reste accepté.
 
 ## Changements de la 0.2.0
 

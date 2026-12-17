@@ -301,13 +301,14 @@ bool VkTestContext::init(std::string* out_error) {
 
 cynnl::Result<cynnl::vk::VkContext> VkTestContext::createCynnlContext(const void* enabled_feature_chain,
                                                                       bool disable_coop_vector,
-                                                                      bool disable_coop_matrix) const {
+                                                                      bool disable_coop_matrix,
+                                                                      PFN_vkGetInstanceProcAddr get_instance_proc_addr) const {
     cynnl::vk::ExternalVkContext ext{};
     ext.instance = instance;
     ext.physicalDevice = physical_device;
     ext.device = device;
     ext.computeQueueFamilyIndex = compute_queue_family;
-    ext.getInstanceProcAddr = vkGetInstanceProcAddr;
+    ext.getInstanceProcAddr = get_instance_proc_addr != nullptr ? get_instance_proc_addr : vkGetInstanceProcAddr;
     ext.enabledFeatureChain = enabled_feature_chain;
     ext.enabledExtensionNames = requirements.extensions.data();
     ext.enabledExtensionCount = static_cast<uint32_t>(requirements.extensions.size());
