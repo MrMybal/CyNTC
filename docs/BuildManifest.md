@@ -119,6 +119,14 @@ shader switches path by its import alone. Mode A calls the same functions, so an
 bit-identical to the Mode A texel of the same path (checked by `tests/vulkan/test_inline_parity.cpp`
 with `tests/vulkan/shaders/cyntc_inline_parity*.slang`).
 
+Filtering: `cyntcMipLevel(asset, duvdx, duvdy)` gives the level a trilinear sampler would take, and
+`cyntcSampleInlineStochastic(asset, flags, addressMode, uv, lod, rnd, values)` draws one texel of the
+trilinear footprint with its weight as probability, for a single evaluation of the network. The mean
+of the samples is the trilinear value: the renderer must average them (temporal antialiasing,
+accumulation). `rnd` is three independent numbers in [0, 1) that change every frame; `addressMode` is
+`CYNTC_ADDRESS_REPEAT` or `CYNTC_ADDRESS_CLAMP`. The same test checks both functions
+(`cyntc_inline_stochastic.slang`).
+
 ## 4. System libraries
 
 | Platform | Libraries |

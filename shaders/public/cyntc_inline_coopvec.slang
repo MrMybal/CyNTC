@@ -1,8 +1,8 @@
 // CyNTC - Inline sampling, VK_NV_cooperative_vector path (see cyntc_inline.slang).
 // License: MIT (Clean-Room)
 //
-// Same functions as cyntc_inline: cyntcSampleInline(asset, flags, mip, uv, values) takes the
-// CoopVec path when flags has CYNTC_INLINE_FLAG_COOPVEC_READY (VulkanRuntime::inlineFlags), the
+// Same functions as cyntc_inline: cyntcSampleInline(asset, flags, mip, uv, values) and
+// cyntcSampleInlineStochastic(asset, flags, addressMode, uv, lod, rnd, values) take the CoopVec path when flags has CYNTC_INLINE_FLAG_COOPVEC_READY (VulkanRuntime::inlineFlags), the
 // FP16 path otherwise. Needs a SPIR-V 1.6 profile with the spvCooperativeVectorNV capability.
 
 module cyntc_inline_coopvec;
@@ -82,4 +82,34 @@ public uint cyntcSampleInline(
                                         (flags & CYNTC_INLINE_FLAG_COOPVEC_OPTIMAL) != 0u, mip, uv, values);
     }
     return asset.cyntcSampleFp16(mip, uv, values);
+}
+
+public uint cyntcSampleInlineStochastic(
+    CyntcInlineBuffers asset,
+    uint flags,
+    uint addressMode,
+    float2 uv,
+    float lod,
+    float3 rnd,
+    out float values[CYNTC_MAX_CHANNELS])
+{
+    uint mip;
+    float2 texelUv;
+    cyntcStochasticTexel(asset.cyntcInfo(), addressMode, uv, lod, rnd, mip, texelUv);
+    return cyntcSampleInline(asset, flags, mip, texelUv, values);
+}
+
+public uint cyntcSampleInlineStochastic(
+    CyntcInlineAddresses asset,
+    uint flags,
+    uint addressMode,
+    float2 uv,
+    float lod,
+    float3 rnd,
+    out float values[CYNTC_MAX_CHANNELS])
+{
+    uint mip;
+    float2 texelUv;
+    cyntcStochasticTexel(asset.cyntcInfo(), addressMode, uv, lod, rnd, mip, texelUv);
+    return cyntcSampleInline(asset, flags, mip, texelUv, values);
 }

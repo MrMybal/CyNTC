@@ -225,7 +225,8 @@ if(CYNTC_BUILD_TESTS)
             OUTPUT_DIR "${CMAKE_CURRENT_BINARY_DIR}/spirv/CyNTC-tests"
             OUTPUT_HEADER "${CYNTC_SHADER_GEN_DIR}/tests/block_encode_spv.hpp"
         )
-        # Inline sampling from a host shader (shaders/public/cyntc_inline*.slang): parity with Mode A.
+        # Inline sampling from a host shader (shaders/public/cyntc_inline*.slang): parity with Mode A,
+        # and stochastic filtering.
         set(_cyntc_inline_test_headers "")
         foreach(_e IN ITEMS Addresses Buffers)
             string(TOLOWER "${_e}" _l)
@@ -248,9 +249,29 @@ if(CYNTC_BUILD_TESTS)
                 OUTPUT_DIR "${CMAKE_CURRENT_BINARY_DIR}/spirv/CyNTC-tests"
                 OUTPUT_HEADER "${CYNTC_SHADER_GEN_DIR}/tests/inline_parity_coopvec_${_l}_spv.hpp"
             )
-            list(APPEND _cyntc_inline_test_headers
-                "${CYNTC_SHADER_GEN_DIR}/tests/inline_parity_${_l}_spv.hpp"
-                "${CYNTC_SHADER_GEN_DIR}/tests/inline_parity_coopvec_${_l}_spv.hpp")
+            cyntc_add_slang_shader(
+                NAME inline_stochastic_${_l}
+                SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/tests/vulkan/shaders/cyntc_inline_stochastic.slang"
+                ENTRY mainStochastic${_e}
+                STAGE compute
+                PROFILE spirv_1_5
+                OUTPUT_DIR "${CMAKE_CURRENT_BINARY_DIR}/spirv/CyNTC-tests"
+                OUTPUT_HEADER "${CYNTC_SHADER_GEN_DIR}/tests/inline_stochastic_${_l}_spv.hpp"
+            )
+            cyntc_add_slang_shader(
+                NAME inline_stochastic_coopvec_${_l}
+                SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/tests/vulkan/shaders/cyntc_inline_stochastic.slang"
+                ENTRY mainStochastic${_e}
+                STAGE compute
+                PROFILE spirv_1_6
+                CAPABILITIES spvCooperativeVectorNV
+                DEFINES CYNTC_TEST_COOPVEC=1
+                OUTPUT_DIR "${CMAKE_CURRENT_BINARY_DIR}/spirv/CyNTC-tests"
+                OUTPUT_HEADER "${CYNTC_SHADER_GEN_DIR}/tests/inline_stochastic_coopvec_${_l}_spv.hpp"
+            )
+            foreach(_t IN ITEMS inline_parity inline_parity_coopvec inline_stochastic inline_stochastic_coopvec)
+                list(APPEND _cyntc_inline_test_headers "${CYNTC_SHADER_GEN_DIR}/tests/${_t}_${_l}_spv.hpp")
+            endforeach()
         endforeach()
         add_custom_target(cyntc_test_shaders DEPENDS "${CYNTC_SHADER_GEN_DIR}/tests/hw_sample_verify_spv.hpp"
             "${CYNTC_SHADER_GEN_DIR}/tests/block_encode_spv.hpp"
