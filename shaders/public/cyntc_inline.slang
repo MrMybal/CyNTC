@@ -41,9 +41,9 @@ public static const uint CYNTC_INLINE_FLAG_COOPVEC_OPTIMAL = 2u; // CoopVec weig
 
 static const uint CYNTC_CS_HDR_LOG = 3u;
 
-// Inverse of hdrToLog (src/core/decoder_cpu.cpp logToHdr): max(exp2(v) - 1, 0)
+// Inverse of hdrToLog (src/core/decoder_cpu.cpp logToHdr): max(exp2(v) - 1, 0), finite for any finite v
 public float cyntcLogToHdr(float v) {
-    return max(exp2(v) - 1.0, 0.0);
+    return max(exp2(min(v, 127.0)) - 1.0, 0.0);
 }
 
 // Network input of one sample (latent grids + positional encoding), CYNNL_MAX_HIDDEN wide.

@@ -67,7 +67,7 @@ groupshared half sPong[32 * 64];
 groupshared half sAstcOut[144 * 16];
 
 float logToHdr(float v) {
-    return max(exp2(v) - 1.0, 0.0);
+    return max(exp2(min(v, 127.0)) - 1.0, 0.0); // finite for any finite v
 }
 
 // Output not encoded by this dispatch (it belongs to the other block-size group of a mixed request)

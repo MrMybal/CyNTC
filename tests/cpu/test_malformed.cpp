@@ -181,6 +181,99 @@ TEST_CASE("BCH7 tables with a huge entry count or out-of-range entries are rejec
     CHECK_FALSE(validateAsset(a2).ok);
 }
 
+// Same asset with FP16 latents and weights, and an HDR texture.
+CntcAsset makeValidFp16Asset() {
+    auto a = makeValidAsset();
+    a.textures[0].color_space = static_cast<uint8_t>(ColorSpace::HDR_Log);
+    a.grid_header.latent_format = static_cast<uint8_t>(LatentFormat::Float16);
+    a.mip_grids = {CntcMipGridDesc{16, 16, 0, 16 * 16 * 8 * 2, 4, 4, 4096, 4 * 4 * 8 * 2}};
+    const uint16_t half = floatToHalf(0.25f);
+    a.latent_data.resize(4096 + 256);
+    for (size_t i = 0; i < a.latent_data.size(); i += 2) std::memcpy(a.latent_data.data() + i, &half, 2);
+    auto& h = a.mlp_headers[0];
+    h.weight_format = static_cast<uint8_t>(WeightFormat::Float16);
+    const auto lay = computeMlpPayloadLayout(h);
+    h.data_size = lay.total_size;
+    a.mlp_payload.assign(lay.total_size, 0);
+    std::memcpy(a.mlp_payload.data(), lay.layers.data(), sizeof(lay.layers));
+    return a;
+}
+
+TEST_CASE("validateAsset rejects values that are not finite or that half floats cannot hold") {
+    const float inf = std::numeric_limits<float>::infinity();
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    auto refused = [](const CntcAsset& a) {
+        const auto r = validateAsset(a);
+        std::vector<uint8_t> bytes;
+        return !r.ok && !r.error.empty() && !serializeAsset(a, bytes).ok;
+    };
+    auto put = [](std::vector<uint8_t>& dst, size_t offset, auto value) {
+        REQUIRE(offset + sizeof value <= dst.size());
+        std::memcpy(dst.data() + offset, &value, sizeof value);
+    };
+    for (const bool fp16 : {false, true}) {
+        CAPTURE(fp16);
+        const auto good = fp16 ? makeValidFp16Asset() : makeValidAsset();
+        REQUIRE(validateAsset(good).ok);
+        CntcLayerMeta metas[3]{};
+        std::memcpy(metas, good.mlp_payload.data(), sizeof metas);
+
+        for (const float bad : {inf, -inf, nan}) {
+            CAPTURE(bad);
+            auto a = good; a.textures[0].channel_scale[3] = bad; CHECK(refused(a));
+            a = good; a.textures[0].channel_bias[0] = bad;       CHECK(refused(a));
+            for (const auto& m : metas) {
+                a = good; put(a.mlp_payload, m.scales_offset, bad);     CHECK(refused(a));
+                a = good; put(a.mlp_payload, m.biases_offset + 4, bad); CHECK(refused(a));
+            }
+        }
+        // The runtime uploads weights and biases as half floats: beyond 65504 they would be infinite.
+        auto a = good; put(a.mlp_payload, metas[1].biases_offset, 65504.0f); CHECK(validateAsset(a).ok);
+        a = good; put(a.mlp_payload, metas[1].biases_offset, -70000.0f);     CHECK(refused(a));
+        a = good; put(a.mlp_payload, metas[1].scales_offset, 511.0f);        CHECK(validateAsset(a).ok);
+        a = good; put(a.mlp_payload, metas[1].scales_offset, 520.0f);        CHECK(refused(a));
+        // Unused channels of a texture hold no value to check.
+        a = good; a.textures[0].channel_count = 3; a.textures[0].channel_scale[3] = nan; CHECK(validateAsset(a).ok);
+
+        if (fp16) {
+            for (const uint16_t bad : {uint16_t{0x7C00}, uint16_t{0xFC00}, uint16_t{0x7E00}, uint16_t{0xFFFF}}) {
+                CAPTURE(bad);
+                a = good; put(a.mlp_payload, metas[2].weights_offset + 2u * (32u * 16u - 1u), bad); CHECK(refused(a));
+                a = good; put(a.latent_data, 0, bad);                 CHECK(refused(a));
+                a = good; put(a.latent_data, 4096 + 256 - 2, bad);    CHECK(refused(a));
+            }
+        }
+    }
+}
+
+TEST_CASE("Grid offsets off a multiple of 4 and counts that disagree with the header are rejected; HDR saturates") {
+    auto a = makeValidAsset(); // Int8 latents: one byte each, but the shaders read words of 4 bytes
+    a.latent_data.resize(a.latent_data.size() + 16);
+    a.mip_grids[0].g1_byte_offset += 4;
+    CHECK(validateAsset(a).ok);
+    a.mip_grids[0].g1_byte_offset -= 2;
+    CHECK_FALSE(validateAsset(a).ok);
+
+    // An HDR value beyond the range of a float saturates instead of becoming infinite.
+    CHECK(std::isfinite(logToHdr(128.0f)));
+    CHECK(std::isfinite(logToHdr(hdrToLog(std::numeric_limits<float>::max()))));
+    CHECK(logToHdr(1e30f) == logToHdr(127.0f));
+    CHECK(logToHdr(hdrToLog(65504.0f)) == doctest::Approx(65504.0f).epsilon(1e-5));
+
+    const auto good = serializeOk(makeValidAsset());
+    for (int field = 0; field < 2; ++field) {
+        CAPTURE(field);
+        auto b = good;
+        CntcFileHeader hdr{};
+        std::memcpy(&hdr, b.data(), sizeof hdr);
+        (field == 0 ? hdr.num_mips : hdr.num_mlps) += 1;
+        std::memcpy(b.data(), &hdr, sizeof hdr);
+        refreshCrcs(b);
+        CntcAsset l{};
+        CHECK_FALSE(deserializeAsset(b.data(), b.size(), l).ok);
+    }
+}
+
 TEST_CASE("Fuzzed .cntc files never crash the parser or the CPU decoder") {
     auto a = makeValidAsset();
     Bc7HintsTable hints{};
@@ -192,7 +285,7 @@ TEST_CASE("Fuzzed .cntc files never crash the parser or the CPU decoder") {
         const auto good = serializeOk(a);
         uint32_t rng = compressed ? 0xC0FFEEu : 0x1234567u;
         auto next = [&]() { rng = rng * 1664525u + 1013904223u; return rng; };
-        int accepted = 0;
+        int accepted = 0, not_finite = 0;
         for (int iter = 0; iter < 3000; ++iter) {
             auto b = good;
             const int flips = 1 + static_cast<int>(next() % 4u);
@@ -211,10 +304,13 @@ TEST_CASE("Fuzzed .cntc files never crash the parser or the CPU decoder") {
                 std::vector<float> px(l.header.num_channels);
                 for (const float uv : {0.0f, 0.37f, 0.999f}) {
                     decodePixelCpu(l, 0, uv, 1.0f - uv, px.data(), CpuDecodePrecision::Int8Dp4a, true);
+                    for (const float v : px) not_finite += !std::isfinite(v);
                     decodePixelCpu(l, 0, uv, uv, px.data(), CpuDecodePrecision::Float32, true);
+                    for (const float v : px) not_finite += !std::isfinite(v);
                 }
             }
         }
+        CHECK(not_finite == 0);
         MESSAGE("fuzz (compressed=" << compressed << "): " << accepted << " / 3000 mutated files still valid");
     }
 }

@@ -4,6 +4,7 @@
 #include <cynnl/core/file_io.hpp>
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <fstream>
 #include <new>
@@ -92,6 +93,30 @@ constexpr bool rangeFits(uint64_t offset, uint64_t size, uint64_t limit) noexcep
     return offset <= limit && size <= limit - offset;
 }
 
+// Largest finite half float. The GPU backends hold weights and biases in this format.
+constexpr float kMaxHalf = 65504.0f;
+
+// True when every value is in [-limit, limit]; NaN is not. `bytes` need not be aligned.
+bool floatsWithin(const uint8_t* bytes, size_t count, float limit) noexcept {
+    bool ok = true;
+    for (size_t i = 0; i < count; ++i) {
+        float v = 0.0f;
+        std::memcpy(&v, bytes + i * sizeof(float), sizeof(float));
+        ok &= std::fabs(v) <= limit;
+    }
+    return ok;
+}
+
+bool halvesFinite(const uint8_t* bytes, size_t count) noexcept {
+    uint32_t bad = 0;
+    for (size_t i = 0; i < count; ++i) {
+        uint16_t h = 0;
+        std::memcpy(&h, bytes + i * sizeof(uint16_t), sizeof(uint16_t));
+        bad |= static_cast<uint32_t>((h & 0x7C00u) == 0x7C00u); // all exponent bits set: Inf or NaN
+    }
+    return bad == 0u;
+}
+
 IoResult validateBc7HintsChunk(const CntcAsset& asset, const OptionalChunk& chunk) {
     if (chunk.data.size() < sizeof(CntcBc7HintsHeader)) {
         return {false, "BCH7 chunk too small"};
@@ -174,6 +199,11 @@ IoResult validateAsset(const CntcAsset& asset) {
             t.arm_format > static_cast<uint8_t>(ArmFormat::ASTC_6x6)) {
             return {false, "Texture has an unknown color space or block format"};
         }
+        for (uint32_t c = 0; c < t.channel_count; ++c) {
+            if (!std::isfinite(t.channel_scale[c]) || !std::isfinite(t.channel_bias[c])) {
+                return {false, "Texture channel scale and bias must be finite"};
+            }
+        }
     }
     const uint64_t latent_elem = (static_cast<LatentFormat>(gh.latent_format) == LatentFormat::Float16) ? 2u : 1u;
     for (const auto& m : asset.mip_grids) {
@@ -191,8 +221,13 @@ IoResult validateAsset(const CntcAsset& asset) {
             !rangeFits(m.g1_byte_offset, m.g1_byte_size, asset.latent_data.size())) {
             return {false, "Mip grid byte range exceeds latent_data size"};
         }
-        if ((m.g0_byte_offset % latent_elem) != 0 || (m.g1_byte_offset % latent_elem) != 0) {
-            return {false, "Mip grid byte offset is not aligned to the latent element size"};
+        if ((m.g0_byte_offset % 4u) != 0 || (m.g1_byte_offset % 4u) != 0) {
+            return {false, "Mip grid byte offset must be a multiple of 4 (the shaders read 32-bit words)"};
+        }
+        if (latent_elem == 2u &&
+            (!halvesFinite(asset.latent_data.data() + m.g0_byte_offset, static_cast<size_t>(g0_need / 2u)) ||
+             !halvesFinite(asset.latent_data.data() + m.g1_byte_offset, static_cast<size_t>(g1_need / 2u)))) {
+            return {false, "FP16 latents must be finite"};
         }
     }
     for (const auto& mlp : asset.mlp_headers) {
@@ -235,6 +270,13 @@ IoResult validateAsset(const CntcAsset& asset) {
             if ((meta.weights_offset % w_elem) != 0 || (meta.scales_offset % 4u) != 0 ||
                 (meta.biases_offset % 4u) != 0) {
                 return {false, "MLP layer data is misaligned"};
+            }
+            // An INT8 weight is at most 128 x its row scale.
+            const uint8_t* block = asset.mlp_payload.data() + mlp.data_offset;
+            if (!floatsWithin(block + meta.scales_offset, static_cast<size_t>(out_d), kMaxHalf / 128.0f) ||
+                !floatsWithin(block + meta.biases_offset, static_cast<size_t>(out_d), kMaxHalf) ||
+                (w_elem == 2u && !halvesFinite(block + meta.weights_offset, static_cast<size_t>(in_d * out_d)))) {
+                return {false, "MLP weights, scales and biases must be finite and fit in half floats"};
             }
         }
     }
@@ -610,6 +652,9 @@ IoResult deserializeAssetImpl(const uint8_t* data, size_t size, CntcAsset& out_a
             if (csize < sizeof(CntcGridHeader) + mips_bytes) {
                 return {false, "GRID chunk mip table truncated"};
             }
+            if (asset.grid_header.num_mips != hdr.num_mips) {
+                return {false, "The file header and the GRID chunk disagree on the number of mips"};
+            }
             asset.mip_grids.resize(asset.grid_header.num_mips);
             std::memcpy(asset.mip_grids.data(), cptr + sizeof(CntcGridHeader), mips_bytes);
             has_grid = true;
@@ -619,6 +664,9 @@ IoResult deserializeAssetImpl(const uint8_t* data, size_t size, CntcAsset& out_a
             }
             uint32_t count = 0;
             std::memcpy(&count, cptr, sizeof(uint32_t));
+            if (count != hdr.num_mlps) {
+                return {false, "The file header and the MLPT chunk disagree on the number of MLPs"};
+            }
             const size_t headers_offset = 16;
             const size_t headers_size = static_cast<size_t>(count) * sizeof(CntcMlpHeader);
             const size_t payload_offset = static_cast<size_t>(alignUp64(headers_offset + headers_size, kSectionAlign));

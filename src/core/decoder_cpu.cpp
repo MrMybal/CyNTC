@@ -497,7 +497,7 @@ float hdrToLog(float v) noexcept {
 }
 
 float logToHdr(float v) noexcept {
-    return std::max(std::exp2(v) - 1.0f, 0.0f);
+    return std::max(std::exp2(std::min(v, 127.0f)) - 1.0f, 0.0f); // a float ends just below 2^128
 }
 
 } // namespace cyntc

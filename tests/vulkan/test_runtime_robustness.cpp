@@ -314,6 +314,29 @@ TEST_CASE("Mode A HDR_Log textures are converted back to linear HDR (logToHdr)")
     CHECK(qm_orig.psnr_db > 25.0);
     CHECK(qm_cpu.psnr_db > 45.0);
 
+    // Values beyond the range of a float (2^300 here) saturate at 2^127: no infinity comes out.
+    auto huge = asset;
+    huge.textures[0].channel_bias[1] = 300.0f;
+    cyntc::runtime::GpuAsset gpu_huge{};
+    REQUIRE_MESSAGE(ctx.runtime.uploadAsset(huge, ctx.compute_queue, ctx.command_pool, gpu_huge, true, &err), err);
+    VkDescriptorSet huge_set = pipe.allocateAndUpdateSet(gpu_huge, out_buf.buffer, false, &err);
+    REQUIRE_MESSAGE(huge_set != VK_NULL_HANDLE, err);
+    const auto huge_run = runModeA(ctx, pipe, huge_set, out_buf, W, H, CH, ModeABackend::Fp16);
+    REQUIRE_MESSAGE(huge_run.dispatched, huge_run.error);
+    const auto huge_cpu = cyntc::decodeMipCpu(huge, 0, cyntc::CpuDecodePrecision::Float32, true);
+    size_t gpu_wrong = 0, cpu_wrong = 0;
+    for (size_t i = 0; i < huge_cpu.size(); ++i) {
+        auto wrong = [&](float v) {
+            return !std::isfinite(v) || (i % CH == 1 && std::fabs(v / 0x1p127f - 1.0f) > 1e-3f);
+        };
+        gpu_wrong += wrong(huge_run.pixels[i]);
+        cpu_wrong += wrong(huge_cpu[i]);
+    }
+    CHECK(gpu_wrong == 0);
+    CHECK(cpu_wrong == 0);
+    pipe.freeSet(huge_set);
+    ctx.runtime.destroyAsset(gpu_huge);
+
     pipe.freeSet(set);
     ctx.runtime.destroyBuffer(out_buf);
     pipe.shutdown();
