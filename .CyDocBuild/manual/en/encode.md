@@ -5,7 +5,7 @@ description: Produce a .cntc asset, a quality report and a decoded preview.
 section: Guides
 parent: overview
 order: 20
-revision: 1
+revision: 2
 ---
 
 ## Your first asset {#first-asset}
@@ -33,6 +33,8 @@ Repeat `--input`; place `--channels` immediately after its corresponding input. 
 ```sh
 build/cyntc-encode --input albedo.png --channels 4 --input normal.png --channels 2 --output material.cntc --backend auto --mips 0 --bc7-hints
 ```
+
+`--channels N` keeps the first N channels of the file, whatever its format: 1 reads red, 2 read red and green. To keep others, name them with `--swizzle` after the input: `--swizzle a` for the alpha, `--swizzle bg` for blue then green. It also sets the channel count.
 
 Use [JSON configuration](doc:configuration#textures) to set per-texture color spaces, target formats and loss weights. `--mips 1` keeps the base level (default); `--mips 0` generates the full supported chain down to 4×4. A positive value limits the number of levels.
 

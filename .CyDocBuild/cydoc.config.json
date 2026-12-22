@@ -1,6 +1,6 @@
 {
   "name": "CyNTC",
-  "version": "0.1.0",
+  "version": "0.2.2",
   "defaultLocale": "en",
   "locales": [
     { "code": "en", "label": "English" },

@@ -6,7 +6,7 @@ section: API
 kind: api
 parent: integration
 order: 60
-revision: 1
+revision: 2
 ---
 
 ## Device ownership and capabilities {#device}
@@ -29,7 +29,13 @@ Mode A writes into a caller-provided output storage buffer. Set output dimension
 
 For Mode C, call `decompressFullTextureToImage(gpuAsset, options, queue, pool, image, &time_ms, &error)`. `FullDecompressOptions` selects a texture, mip range and format/backend overrides. `decompressMipToBlockBuffer` returns host-readable blocks for a selected region, useful when validating ASTC output on a device without ASTC sampling.
 
-Cooperative matrices are optional; ASTC 6×6 uses its dedicated FP16/DP4a path. Format generation and native sampling support are separate capabilities.
+Cooperative matrices are optional; every format, ASTC 6×6 included, also has an FP16 and a DP4a path. Format generation and native sampling support are separate capabilities.
+
+## Sampling from your own shaders {#inline}
+
+Import `shaders/public/cyntc_inline.slang` (any Vulkan 1.3 GPU) or `cyntc_inline_coopvec.slang` (cooperative vectors) and call `cyntcSampleInline(asset, flags, mip, uv, values)`: it returns the channels of one texel, with the same bits as Mode A. `asset` is either a set of buffers you bind or the addresses given by `VulkanRuntime::inlineAddresses`; `flags` comes from `VulkanRuntime::inlineFlags`.
+
+For a filtered result, get the level with `cyntcMipLevel(asset, duvdx, duvdy)` and call `cyntcSampleInlineStochastic(asset, flags, addressMode, uv, lod, rnd, values)`. It evaluates the network once, on one texel drawn from the trilinear footprint. A single sample is noisy: average them over the frames, with temporal antialiasing for instance, and the mean is the trilinear value. Give three new random numbers in [0, 1) each time.
 
 ## Resource lifetime and synchronization {#lifetime}
 

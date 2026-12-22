@@ -6,7 +6,7 @@ section: API
 kind: api
 parent: integration
 order: 50
-revision: 1
+revision: 2
 ---
 
 ## Load and validate an asset {#load}
@@ -25,7 +25,9 @@ const auto pixels = cyntc::decodeMipCpu(
     asset, 0, cyntc::CpuDecodePrecision::Float32, true);
 ```
 
-`serializeAsset(asset, bytes)` and `deserializeAsset(data, size, asset)` handle memory buffers. `validateAsset(asset)` checks an in-memory asset. The container loader checks its format and CRC32 integrity; CRC32 is an integrity checksum, not authentication for untrusted data.
+`serializeAsset(asset, bytes)` and `deserializeAsset(data, size, asset)` handle memory buffers. `validateAsset(asset)` checks an in-memory asset. Loading, saving and upload refuse sizes and offsets out of bounds and values that are not finite. The container loader checks its format and CRC32 integrity; CRC32 is an integrity checksum, not authentication for untrusted data.
+
+`saveAssetToFile` writes a temporary file beside the target, then renames it: if the disk is full or the program stops, the previous file is still whole. On Windows, a file held open by another program cannot be replaced; the save then returns an error.
 
 ## Decode pixels and mip levels {#decode}
 

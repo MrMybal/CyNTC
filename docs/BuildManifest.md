@@ -1,14 +1,14 @@
 # CyNTC build manifest
 
 What an engine that compiles CyNTC's sources itself (Cyngine does: it does not read CyNTC's CMake)
-needs to know. Kept up to date with every release; this one describes **CyNTC 0.2.1**, checked on
+needs to know. Kept up to date with every release; this one describes **CyNTC 0.2.2**, checked on
 **CyNNL 0.4.2** (or later).
 
 ## Libraries and sources
 
 | Library | Sources | Needs |
 |---|---|---|
-| `cyntc_core` | `src/core/format.cpp`, `container.cpp`, `decoder_cpu.cpp`, `metrics.cpp`, `bcn_astc_ref.cpp`, `bc7_hints.cpp` | `cynnl_core` (C++20 standard library only) |
+| `cyntc_core` | `src/core/format.cpp`, `container.cpp`, `decoder_cpu.cpp`, `metrics.cpp`, `bcn_astc_ref.cpp`, `bc7_hints.cpp` | `cynnl_core` with its `file_io.cpp` (C++20 standard library only) |
 | `cyntc_runtime` | `src/runtime/runtime.cpp`, `mode_a.cpp`, `tile_decompressor.cpp`, `svt_cache.cpp`, `shader_source.cpp` | `cyntc_core`, `cynnl_vk` (Vulkan headers, volk) |
 | `cyntc_encode` (tool) | `src/encode/common/config.cpp`, `image_io.cpp`, `encoder.cpp`, `cluster_encoder.cpp`, `src/encode/cpu/cpu_trainer.cpp`; with Vulkan: `src/encode/gpu/gpu_device.cpp`, `gpu_trainer.cpp`, `gpu_bc7_hints.cpp` | `cyntc_core`, `cyntc_image_codecs`, nlohmann/json; with Vulkan `cynnl_vk`. The GPU encoder creates its own `VkInstance` / `VkDevice` / CyNNL context: keep it out of the runtime the engine ships |
 | `cyntc_image_codecs` (tool) | `src/encode/common/image_codecs.cpp` | stb_image, stb_image_write, tinyexr (implementation units, see §1) |
@@ -19,8 +19,8 @@ generated except the SPIR-V (§3) and, when the SPIR-V is embedded, its headers.
 
 The engine's runtime needs `cyntc_core` + `cyntc_runtime` only.
 
-Tests: `tests/cpu/*.cpp` (`cyntc-tests-cpu`, 22 cases, no GPU) and `tests/vulkan/*.cpp`
-(`cyntc-tests-vulkan`, 26 cases; `CYNTC_TEST_FORCE_COMMON=1` forces the path without cooperative
+Tests: `tests/cpu/*.cpp` (`cyntc-tests-cpu`, 31 cases, no GPU) and `tests/vulkan/*.cpp`
+(`cyntc-tests-vulkan`, 32 cases; `CYNTC_TEST_FORCE_COMMON=1` forces the path without cooperative
 operations, `CYNTC_TEST_SHADER_LIBRARY=1` reads the SPIR-V from the build's folder). Benchmark:
 `benchmarks/bench_main.cpp` (optional).
 

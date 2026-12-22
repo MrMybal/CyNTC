@@ -5,7 +5,7 @@ description: Build the CPU encoder or enable Vulkan and Slang.
 section: Guides
 parent: overview
 order: 10
-revision: 1
+revision: 2
 ---
 
 ## Requirements {#requirements}
@@ -48,5 +48,6 @@ The GPU runtime requires a usable Vulkan 1.3 device and loader at execution time
 | `CYNTC_BUILD_CLI` | `ON` | Build `cyntc-encode` |
 | `CYNTC_BUILD_TESTS` | `ON` | Build CPU tests and optional Vulkan tests |
 | `CYNTC_BUILD_BENCH` | `ON` | Build `cyntc-bench` when Vulkan is enabled |
+| `CYNTC_BUILD_IMAGE_CODECS` | `ON` | Compile stb and TinyEXR; `OFF` when your program already defines them |
 
 Use separate output directories for CPU and Vulkan builds. Applications embedding CyNTC can disable its CLI, tests and benchmarks before adding its CMake subdirectory. Continue with [library integration](doc:integration#cmake).

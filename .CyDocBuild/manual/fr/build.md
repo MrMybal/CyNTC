@@ -5,7 +5,7 @@ description: Compiler l’encodeur CPU ou activer Vulkan et Slang.
 section: Guides
 parent: overview
 order: 10
-sourceRevision: 1
+sourceRevision: 2
 ---
 
 ## Prérequis {#requirements}
@@ -48,5 +48,6 @@ Le runtime GPU demande un périphérique Vulkan 1.3 utilisable et un chargeur au
 | `CYNTC_BUILD_CLI` | `ON` | Compiler `cyntc-encode` |
 | `CYNTC_BUILD_TESTS` | `ON` | Compiler les tests CPU et les tests Vulkan facultatifs |
 | `CYNTC_BUILD_BENCH` | `ON` | Compiler `cyntc-bench` si Vulkan est activé |
+| `CYNTC_BUILD_IMAGE_CODECS` | `ON` | Compiler stb et TinyEXR ; `OFF` quand votre programme les définit déjà |
 
 Utilisez des répertoires de sortie distincts pour les compilations CPU et Vulkan. Les applications qui intègrent CyNTC peuvent désactiver son exécutable, ses tests et ses benchmarks avant d’ajouter son sous-répertoire CMake. Poursuivez avec l’[intégration de la bibliothèque](doc:integration#cmake).

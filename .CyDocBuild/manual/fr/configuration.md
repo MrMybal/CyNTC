@@ -5,7 +5,7 @@ description: Définir les canaux, espaces colorimétriques et paramètres d’en
 section: Guides
 parent: encode
 order: 30
-sourceRevision: 1
+sourceRevision: 2
 ---
 
 ## Configuration des textures {#textures}
@@ -30,7 +30,7 @@ Enregistrez cet exemple dans `material.json`. Les chemins d’entrée sont réso
 build/cyntc-encode --config material.json --output material.cntc
 ```
 
-Chaque source fournit de 1 à 4 canaux. Les entrées regroupées doivent avoir des dimensions compatibles et totaliser de 1 à 16 canaux. La ligne de commande traite les arguments dans l’ordre ; un `--config` placé plus tard peut remplacer les paramètres ou textures déjà indiqués. Placez `--config` d’abord, puis les options qui doivent le remplacer.
+Chaque source fournit de 1 à 4 canaux : les `channels` premiers du fichier, ou ceux que nomme `"swizzle"`, une lettre parmi `r`, `g`, `b` et `a` par canal. Par exemple, `"channels": 1, "swizzle": "b"` lit le métal d’une carte ORM regroupée. Les entrées regroupées doivent avoir des dimensions compatibles et totaliser de 1 à 16 canaux. La ligne de commande traite les arguments dans l’ordre ; un `--config` placé plus tard peut remplacer les paramètres ou textures déjà indiqués. Placez `--config` d’abord, puis les options qui doivent le remplacer.
 
 ## Couleur et formats cibles {#formats}
 

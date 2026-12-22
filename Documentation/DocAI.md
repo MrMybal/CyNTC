@@ -1,6 +1,6 @@
 # CyNTC integration guide for coding assistants
 
-CyNTC 0.1.0 is a C++20 neural texture compression library with an optional Vulkan 1.3 and Slang backend. Public headers live in `include/cyntc/`. Read `README.md`, `CMakeLists.txt` and the relevant headers before changing an integration. The human manual is `Documentation.html` beside this file; its routes are `#/en/<page-id>/<anchor>` and `#/fr/<page-id>/<anchor>`.
+CyNTC 0.2.2 is a C++20 neural texture compression library with an optional Vulkan 1.3 and Slang backend. Public headers live in `include/cyntc/`. Read `README.md`, `CMakeLists.txt` and the relevant headers before changing an integration. The human manual is `Documentation.html` beside this file; its routes are `#/en/<page-id>/<anchor>` and `#/fr/<page-id>/<anchor>`.
 
 ## Human documentation
 

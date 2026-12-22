@@ -1,6 +1,46 @@
-# CyNTC 0.2.1
+# CyNTC 0.2.2
 
 Cette version source reprend le numéro déclaré dans `CMakeLists.txt`. Elle est distribuée sous forme de sources ; le README ne renvoie à aucune distribution binaire et ce numéro n’établit aucun statut de stabilité.
+
+## Changements de la 0.2.2
+
+Corrections de l’audit du 2026-12-22 (numéros entre crochets). Le format `.cntc` ne change pas : tous les fichiers écrits par la 0.2.1 se lisent, avec la même formule.
+
+**À réencoder, si vous êtes concerné**
+
+- Les textures lues en 1 ou 2 canaux depuis un fichier PNG, TGA, JPG ou HDR [B1] : le fichier contenait la luminance (et l’alpha), pas le canal rouge (et le vert).
+- Les textures dont un niveau a une taille impaire, par exemple 100×100 ou 1920×1080 [B5] : leurs mips étaient décalés, jusqu’à 0,7 texel.
+
+**Résultats qui changent**
+
+- **Canaux d’une image** [B1] : `channels: 1` ou `2` garde les premiers canaux du fichier, quel que soit son format. Nouveau choix par nom : `"swizzle": "rg"` (JSON), `--swizzle rg` (ligne de commande), `InputTextureSpec::swizzle` et une surcharge de `loadImageFile` (C++).
+- **Encodeur BC6H** [B2] : les extrémités et les poids sont choisis sur l’échelle que le matériel interpole (les bits d’un demi-flottant), le long de l’axe principal du bloc. Erreur moyenne 1,05 % → 0,31 % sur un ciel, 22,8 % → 1,80 % sur des blocs contrastés ; +5 % de temps GPU.
+- **Mips de taille impaire** [B5] : chaque texel fait la moyenne des trois qu’il couvre, avec leur poids. Les tailles paires donnent les mêmes bits.
+- **BC7 opaque** [B6] : un alpha de 255 se décode en 255, et non plus en 254. Les indications des nouveaux fichiers peuvent différer ; les anciens fichiers ne demandent rien.
+- **Décodeur BC7 de référence** [B7] : les modes 0 et 2 sont justes (trois sous-ensembles), et rien n’est lu au-delà des 16 octets d’un bloc.
+- **`HDR_Log`** [B9] : les valeurs proches du plus grand flottant plafonnent à 2^127 au lieu de devenir infinies, sur CPU comme sur GPU.
+- Le décodage CPU pixel par pixel (`decodePixelCpu`) additionne dans l’ordre de CyNNL 0.4.2 et redonne les mêmes bits que `decodeMipCpu`.
+
+**Vitesse**
+
+- **Encodeur CPU** [O1] : la fin de chaque étape (gradients des grilles, Adam, perte) est partagée entre les fils. Une étape en 4096² prend environ deux fois moins de temps avec 8 fils ; les octets encodés sont les mêmes quel que soit le nombre de fils.
+
+**Nouveautés**
+
+- **Échantillonnage en ligne filtré** [A2] (`shaders/public/cyntc_inline*.slang`) : `cyntcMipLevel` et `cyntcSampleInlineStochastic` donnent un filtrage trilinéaire pour une seule évaluation du réseau par échantillon. Un hôte qui a écrit son propre `ICyntcInlineAsset` doit y ajouter `cyntcInfo()` ; les deux types fournis par CyNTC l’ont.
+- `CYNTC_BUILD_IMAGE_CODECS=OFF` laisse stb et TinyEXR de côté quand l’hôte les définit déjà.
+
+**Fichiers**
+
+- **L’enregistrement** [B8] passe par un fichier temporaire, renommé à la fin : un disque plein ou un arrêt laisse l’ancien fichier entier. Sous Windows, un fichier tenu ouvert par un autre programme ne peut pas être remplacé : l’enregistrement échoue avec un message.
+- **Le chargement** [B9] refuse les valeurs non finies, les poids et biais qui dépassent un demi-flottant, les offsets de grille qui ne sont pas des multiples de 4 et un en-tête en désaccord avec les tables. L’encodeur n’a jamais écrit de tels fichiers.
+
+**Dépendances**
+
+- **CyNNL 0.4.2 ou ultérieur** (CI fixée sur `5efc128`) : `cynnl/core/file_io.hpp` et l’ordre des sommes CPU. Un moteur qui compile CyNNL lui-même ajoute `src/core/file_io.cpp`.
+- `cyntc_hw_sample_verify.slang`, un programme de test, passe de `shaders/runtime` à `tests/vulkan/shaders`.
+
+**Connu, non corrigé** : la formule de lecture des grilles latentes [B3, A1] et les textures HDR en ASTC et BC7 [B4] attendent une décision sur le format.
 
 ## Changements de la 0.2.1
 
@@ -30,7 +70,7 @@ Cette version source reprend le numéro déclaré dans `CMakeLists.txt`. Elle es
 
 ## Robustesse et comportement
 
-- Le chargement vérifie chaque taille, offset et dimension d’un fichier `.cntc` (grilles, couches du MLP, plages des chunks, tailles décompressées, tables d’indications BC7) et renvoie une erreur pour un fichier malformé ou forgé. Le format 1.1 ajoute un CRC32 des données ; les fichiers 1.0 qui n’en ont pas restent lisibles.
+- Le chargement vérifie chaque taille, offset et dimension d’un fichier `.cntc` (grilles, couches du MLP, plages des chunks, tailles décompressées, tables d’indications BC7), refuse les valeurs non finies et renvoie une erreur pour un fichier malformé ou forgé. Le format 1.1 ajoute un CRC32 des données ; les fichiers 1.0 qui n’en ont pas restent lisibles.
 - `encodeTextures` et `encodeTextureCluster` valident la configuration et les images d’entrée (1 à 4 canaux par texture, tailles des buffers, valeurs finies) avant toute allocation.
 - Les décodeurs renvoient du HDR linéaire pour les textures `HDR_Log` sur tous les chemins (CPU, modes A/B/C) ; l’encodage cluster applique la même normalisation HDR.
 - Les mipmaps sont filtrés selon l’espace colorimétrique : sRGB en lumière linéaire, NormalXY en normales renormalisées.
@@ -41,7 +81,6 @@ Cette version source reprend le numéro déclaré dans `CMakeLists.txt`. Elle es
 ## Limites
 
 - Les opérations coopératives et l’échantillonnage natif des formats compressés dépendent des fonctionnalités activées et du support des formats.
-- La reconstruction ASTC 6×6 utilise FP16/DP4a ; ce format n’emploie pas l’accélération par matrices coopératives.
 - L’hôte possède le périphérique Vulkan, le contexte CyNNL, la synchronisation et la durée de vie du staging et des tampons de commandes passés aux formes enregistrées.
 - L’encodeur GPU est un outil hors ligne : il crée encore son propre périphérique et son propre contexte Vulkan.
 - Lavapipe (et tout pilote sans produit scalaire 4×8 bits accéléré) passe par le chemin FP16, pas par DP4a.

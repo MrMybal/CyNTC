@@ -5,7 +5,7 @@ description: Produire une ressource .cntc, un rapport de qualité et un aperçu 
 section: Guides
 parent: overview
 order: 20
-sourceRevision: 1
+sourceRevision: 2
 ---
 
 ## Première ressource {#first-asset}
@@ -33,6 +33,8 @@ Répétez `--input` et placez `--channels` immédiatement après l’entrée con
 ```sh
 build/cyntc-encode --input albedo.png --channels 4 --input normal.png --channels 2 --output material.cntc --backend auto --mips 0 --bc7-hints
 ```
+
+`--channels N` garde les N premiers canaux du fichier, quel que soit son format : 1 lit le rouge, 2 lisent le rouge et le vert. Pour en garder d’autres, nommez-les avec `--swizzle` après l’entrée : `--swizzle a` pour l’alpha, `--swizzle bg` pour le bleu puis le vert. L’option fixe aussi le nombre de canaux.
 
 Utilisez une [configuration JSON](doc:configuration#textures) pour définir l’espace colorimétrique, les formats cibles et le poids dans la fonction de perte de chaque texture. `--mips 1` conserve le niveau de base (valeur par défaut) ; `--mips 0` génère la chaîne complète prise en charge jusqu’à 4×4. Une valeur positive limite le nombre de niveaux.
 

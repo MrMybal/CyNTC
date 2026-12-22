@@ -6,7 +6,7 @@ section: API
 kind: api
 parent: integration
 order: 50
-sourceRevision: 1
+sourceRevision: 2
 ---
 
 ## Charger et valider une ressource {#load}
@@ -25,7 +25,9 @@ const auto pixels = cyntc::decodeMipCpu(
     asset, 0, cyntc::CpuDecodePrecision::Float32, true);
 ```
 
-`serializeAsset(asset, bytes)` et `deserializeAsset(data, size, asset)` traitent les tampons en mémoire. `validateAsset(asset)` vérifie une ressource en mémoire. Le chargeur contrôle le format et l’intégrité CRC32 ; le CRC32 est une somme de contrôle d’intégrité, pas une authentification des données non fiables.
+`serializeAsset(asset, bytes)` et `deserializeAsset(data, size, asset)` traitent les tampons en mémoire. `validateAsset(asset)` vérifie une ressource en mémoire. Le chargement, l’enregistrement et le téléversement refusent les tailles et offsets hors limites ainsi que les valeurs non finies. Le chargeur contrôle le format et l’intégrité CRC32 ; le CRC32 est une somme de contrôle d’intégrité, pas une authentification des données non fiables.
+
+`saveAssetToFile` écrit un fichier temporaire à côté de la cible, puis le renomme : si le disque est plein ou si le programme s’arrête, l’ancien fichier reste entier. Sous Windows, un fichier tenu ouvert par un autre programme ne peut pas être remplacé ; l’enregistrement renvoie alors une erreur.
 
 ## Décoder des pixels et des mips {#decode}
 

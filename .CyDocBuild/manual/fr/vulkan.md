@@ -6,7 +6,7 @@ section: API
 kind: api
 parent: integration
 order: 60
-sourceRevision: 1
+sourceRevision: 2
 ---
 
 ## Propriété du périphérique et capacités {#device}
@@ -29,7 +29,13 @@ Le mode A écrit dans un tampon de stockage fourni par l’appelant. Définissez
 
 Pour le mode C, appelez `decompressFullTextureToImage(gpuAsset, options, queue, pool, image, &time_ms, &error)`. `FullDecompressOptions` sélectionne la texture, la plage de mips et les formats et implémentations imposés. `decompressMipToBlockBuffer` renvoie des blocs lisibles par le CPU pour une région donnée, ce qui aide à valider une sortie ASTC sur un périphérique sans échantillonnage ASTC.
 
-Les matrices coopératives sont facultatives ; ASTC 6×6 utilise son chemin FP16/DP4a dédié. La génération d’un format et son échantillonnage natif sont deux capacités distinctes.
+Les matrices coopératives sont facultatives ; chaque format, ASTC 6×6 compris, possède aussi un chemin FP16 et un chemin DP4a. La génération d’un format et son échantillonnage natif sont deux capacités distinctes.
+
+## Échantillonner depuis vos shaders {#inline}
+
+Importez `shaders/public/cyntc_inline.slang` (tout GPU Vulkan 1.3) ou `cyntc_inline_coopvec.slang` (vecteurs coopératifs) et appelez `cyntcSampleInline(asset, flags, mip, uv, values)` : la fonction renvoie les canaux d’un texel, avec les mêmes bits que le mode A. `asset` est soit un ensemble de tampons que vous liez, soit les adresses données par `VulkanRuntime::inlineAddresses` ; `flags` vient de `VulkanRuntime::inlineFlags`.
+
+Pour un résultat filtré, obtenez le niveau avec `cyntcMipLevel(asset, duvdx, duvdy)` et appelez `cyntcSampleInlineStochastic(asset, flags, addressMode, uv, lod, rnd, values)`. Le réseau n’est évalué qu’une fois, sur un texel tiré au sort dans l’empreinte trilinéaire. Un échantillon seul est bruité : moyennez-les d’une image à l’autre, par exemple avec l’anticrénelage temporel, et la moyenne est la valeur trilinéaire. Donnez trois nouveaux nombres aléatoires dans [0, 1) à chaque fois.
 
 ## Durée de vie et synchronisation {#lifetime}
 

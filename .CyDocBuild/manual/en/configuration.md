@@ -5,7 +5,7 @@ description: Choose per-texture channels, color spaces and encoding settings in 
 section: Guides
 parent: encode
 order: 30
-revision: 1
+revision: 2
 ---
 
 ## Texture configuration {#textures}
@@ -30,7 +30,7 @@ Save the following as `material.json`. Input paths are resolved from the process
 build/cyntc-encode --config material.json --output material.cntc
 ```
 
-Each source contributes 1–4 channels. Packed inputs must have compatible dimensions and a combined total of 1–16 channels. The CLI processes arguments in order; a later `--config` can replace previously specified settings or textures. Put `--config` first, then apply command-line overrides.
+Each source contributes 1–4 channels: the first `channels` of the file, or those named by `"swizzle"`, one letter among `r`, `g`, `b` and `a` per channel. For example `"channels": 1, "swizzle": "b"` reads the metalness of a packed ORM map. Packed inputs must have compatible dimensions and a combined total of 1–16 channels. The CLI processes arguments in order; a later `--config` can replace previously specified settings or textures. Put `--config` first, then apply command-line overrides.
 
 ## Color and target formats {#formats}
 

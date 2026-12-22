@@ -13,7 +13,7 @@
     <td width="300" align="right" valign="top">
       <sub>Library license</sub><br>
       <a href="LICENSE"><strong>MIT</strong></a><br>
-      <a href="VERSION.md"><strong>0.1.0</strong></a><br>
+      <a href="VERSION.md"><strong>0.2.2</strong></a><br>
       <strong>SOURCE SNAPSHOT</strong><br>
       <sub>C++20 · CPU / optional Vulkan</sub>
     </td>
@@ -24,7 +24,7 @@
 
 **CyNTC** is an engine-agnostic neural texture compression library for C++ applications and rendering engines. Encode images or PBR material packs into a `.cntc` asset, then reconstruct their channels with the CPU reference decoder or the Vulkan runtime.
 
-> **0.1.0 · Source snapshot**
+> **0.2.2 · Source snapshot**
 >
 > Build from source using the instructions below. Read the [version notes and limitations](VERSION.md) and use the [issue tracker](https://github.com/MrMybal/CyNTC/issues) for feedback. Hardware support and reconstruction quality depend on the selected backend and workload.
 
@@ -109,7 +109,7 @@ ctest --test-dir build --output-on-failure
 
 The SPIR-V of every compute program is written to `CYNTC_SPIRV_OUTPUT_DIR` (`<build>/spirv/CyNTC`); `CYNTC_EMBED_SPIRV=OFF` leaves it out of `cyntc_runtime`, which then reads it through a `cyntc::runtime::ShaderLibrary` (a directory, or bytes given by the host). `CYNTC_CYNGINE_TIER=<Debug|Development|Test|Shipping>` with the engine's toolchain file reproduces a Cyngine build tier; [docs/BuildManifest.md](docs/BuildManifest.md) lists sources, definitions, programs and the conditions the code follows.
 
-`CYNTC_BUILD_CLI`, `CYNTC_BUILD_TESTS` and `CYNTC_BUILD_BENCH` control optional targets. Use separate CPU and Vulkan build directories. The existing CI defines Windows/Linux CPU jobs and Linux Mesa Lavapipe Vulkan tests; actual extension availability depends on the device.
+`CYNTC_BUILD_CLI`, `CYNTC_BUILD_TESTS` and `CYNTC_BUILD_BENCH` control optional targets; `CYNTC_BUILD_IMAGE_CODECS=OFF` leaves out stb and TinyEXR when the host already defines them. Use separate CPU and Vulkan build directories. The existing CI defines Windows/Linux CPU jobs and Linux Mesa Lavapipe Vulkan tests; actual extension availability depends on the device.
 
 </details>
 

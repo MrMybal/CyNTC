@@ -13,7 +13,7 @@
     <td width="300" align="right" valign="top">
       <sub>Licence de la bibliothèque</sub><br>
       <a href="LICENSE"><strong>MIT</strong></a><br>
-      <a href="VERSION.fr.md"><strong>0.1.0</strong></a><br>
+      <a href="VERSION.fr.md"><strong>0.2.2</strong></a><br>
       <strong>VERSION SOURCE</strong><br>
       <sub>C++20 · CPU / Vulkan facultatif</sub>
     </td>
@@ -24,7 +24,7 @@
 
 **CyNTC** est une bibliothèque de compression neuronale de textures indépendante du moteur, destinée aux applications C++ et aux moteurs de rendu. Encodez des images ou des regroupements de matériaux PBR dans une ressource `.cntc`, puis reconstruisez leurs canaux avec le décodeur de référence CPU ou le runtime Vulkan.
 
-> **0.1.0 · Version source**
+> **0.2.2 · Version source**
 >
 > Compilez les sources avec les instructions ci-dessous. Consultez les [notes de version et limites](VERSION.fr.md) et utilisez le [suivi des problèmes](https://github.com/MrMybal/CyNTC/issues) pour vos retours. Le support matériel et la qualité de reconstruction dépendent de l’implémentation sélectionnée et de la charge.
 
@@ -94,7 +94,7 @@ ctest --test-dir build --output-on-failure
 
 Le SPIR-V de chaque programme de calcul est écrit dans `CYNTC_SPIRV_OUTPUT_DIR` (`<build>/spirv/CyNTC`) ; avec `CYNTC_EMBED_SPIRV=OFF`, il n’est pas intégré à `cyntc_runtime`, qui le lit alors par une `cyntc::runtime::ShaderLibrary` (un dossier, ou des octets fournis par l’hôte). `CYNTC_CYNGINE_TIER=<Debug|Development|Test|Shipping>` avec le fichier de chaîne du moteur reproduit un palier de Cyngine ; [docs/BuildManifest.md](docs/BuildManifest.md) liste les sources, définitions, programmes et les conditions que suit le code.
 
-`CYNTC_BUILD_CLI`, `CYNTC_BUILD_TESTS` et `CYNTC_BUILD_BENCH` contrôlent les cibles facultatives. Séparez les dossiers CPU et Vulkan. La CI existante définit des jobs CPU Windows/Linux et des tests Vulkan Linux Mesa Lavapipe ; les extensions disponibles dépendent du périphérique.
+`CYNTC_BUILD_CLI`, `CYNTC_BUILD_TESTS` et `CYNTC_BUILD_BENCH` contrôlent les cibles facultatives ; `CYNTC_BUILD_IMAGE_CODECS=OFF` laisse stb et TinyEXR de côté quand l’hôte les définit déjà. Séparez les dossiers CPU et Vulkan. La CI existante définit des jobs CPU Windows/Linux et des tests Vulkan Linux Mesa Lavapipe ; les extensions disponibles dépendent du périphérique.
 
 </details>
 
