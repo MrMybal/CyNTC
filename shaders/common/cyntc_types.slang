@@ -17,6 +17,9 @@ public static const uint CYNTC_LATENT_FP16       = 1;
 public static const uint CYNTC_WEIGHT_INT8_PER_ROW = 0;
 public static const uint CYNTC_WEIGHT_FP16         = 1;
 
+// Mirrors cyntc::GridFlags (how the latent grids are read)
+public static const uint CYNTC_GRID_UNCLAMPED_NEXT = 1u << 0;
+
 public static const uint CYNTC_ACT_HARDSWISH  = 0;
 public static const uint CYNTC_ACT_LEAKY_RELU = 1;
 
@@ -50,7 +53,7 @@ public struct CntcChannelNorm {
     public uint  reserved;
 };
 
-// Mirrors asset grid & CyNNL MLP metadata for sampling (48 bytes)
+// Mirrors asset grid & CyNNL MLP metadata for sampling (64 bytes)
 public struct CntcGpuAssetInfo {
     public uint width;
     public uint height;
@@ -64,6 +67,10 @@ public struct CntcGpuAssetInfo {
     public uint apply_denorm;
     public uint num_layers;        // Active MLP layer count
     public uint weight_format;     // 0=INT8_PER_ROW, 1=FP16
+    public uint grid_flags;        // CYNTC_GRID_*
+    public uint pad0;
+    public uint pad1;
+    public uint pad2;
 };
 
 // Matches cynnl_coopvec::CynnlCoopLayerMeta (48 bytes) without pulling spvCooperativeVectorNV

@@ -100,6 +100,7 @@ void packTrainedAsset(
     out_asset.grid_header.grid1_scale_log2 = static_cast<uint8_t>(prep.config.grid1_scale_log2);
     out_asset.grid_header.pos_encoding_dims = static_cast<uint8_t>(prep.config.pos_encoding_dims);
     out_asset.grid_header.num_mips = static_cast<uint16_t>(prep.num_mips);
+    out_asset.grid_header.flags = prep.grid_flags;
 
     // Pack latent grids (G0 and G1 for each mip, 16-byte aligned)
     const uint32_t latent_elem_bytes = (prep.config.latent_format == LatentFormat::Float16) ? 2u : 1u;

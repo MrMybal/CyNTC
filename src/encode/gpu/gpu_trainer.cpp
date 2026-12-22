@@ -56,8 +56,9 @@ struct GpuTrainPushConstants {
     uint32_t partial_exclusive;
     uint32_t latent_slots;
     uint32_t latent_stride;
+    uint32_t grid_flags;
 };
-static_assert(sizeof(GpuTrainPushConstants) == 108);
+static_assert(sizeof(GpuTrainPushConstants) == 112);
 
 struct GpuTrainMipInfo {
     uint32_t width;
@@ -353,6 +354,7 @@ cynnl::Status runGpuTraining(const EncoderVkDevice& vkdev, const PreparedTrainin
     base_tpc.partial_exclusive = partial_exclusive;
     base_tpc.latent_slots = latent_slots;
     base_tpc.latent_stride = prep.total_latent_floats;
+    base_tpc.grid_flags = prep.grid_flags;
 
     auto recordStep = [&](VkCommandBuffer cmd, uint32_t step) -> cynnl::Status {
         GpuTrainPushConstants tpc = base_tpc;

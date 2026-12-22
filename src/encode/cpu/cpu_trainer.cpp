@@ -1,5 +1,6 @@
 #include "trainer_internal.hpp"
 #include <cyntc/core/decoder_cpu.hpp>
+#include <cyntc/core/grid_sampling.hpp>
 
 #include <cynnl/core/mlp.hpp>
 #include <cynnl/core/numerics.hpp>
@@ -71,29 +72,12 @@ struct BilerpInfo {
     float w00, w10, w01, w11;
 };
 
-inline BilerpInfo computeBilerp(uint32_t grid_off, uint32_t gw, uint32_t gh, uint32_t ch, float u, float v) noexcept {
-    const float gx = u * static_cast<float>(gw) - 0.5f;
-    const float gy = v * static_cast<float>(gh) - 0.5f;
-    const float fx = std::floor(gx);
-    const float fy = std::floor(gy);
-    const float tx = gx - fx;
-    const float ty = gy - fy;
-
-    const int32_t ix0 = std::clamp(static_cast<int32_t>(fx), 0, static_cast<int32_t>(gw) - 1);
-    const int32_t iy0 = std::clamp(static_cast<int32_t>(fy), 0, static_cast<int32_t>(gh) - 1);
-    const int32_t ix1 = std::clamp(ix0 + 1, 0, static_cast<int32_t>(gw) - 1);
-    const int32_t iy1 = std::clamp(iy0 + 1, 0, static_cast<int32_t>(gh) - 1);
-
-    BilerpInfo bi{};
-    bi.base00 = grid_off + (static_cast<uint32_t>(iy0) * gw + static_cast<uint32_t>(ix0)) * ch;
-    bi.base10 = grid_off + (static_cast<uint32_t>(iy0) * gw + static_cast<uint32_t>(ix1)) * ch;
-    bi.base01 = grid_off + (static_cast<uint32_t>(iy1) * gw + static_cast<uint32_t>(ix0)) * ch;
-    bi.base11 = grid_off + (static_cast<uint32_t>(iy1) * gw + static_cast<uint32_t>(ix1)) * ch;
-    bi.w00 = (1.0f - tx) * (1.0f - ty);
-    bi.w10 = tx * (1.0f - ty);
-    bi.w01 = (1.0f - tx) * ty;
-    bi.w11 = tx * ty;
-    return bi;
+// Same cells and weights as the decoder (gridFootprint), as float offsets into the latent parameters.
+inline BilerpInfo computeBilerp(uint32_t grid_off, uint32_t gw, uint32_t gh, uint32_t ch, uint32_t grid_flags,
+                                float u, float v) noexcept {
+    const GridFootprint f = gridFootprint(u, v, gw, gh, grid_flags);
+    return {grid_off + f.cell[0] * ch, grid_off + f.cell[1] * ch, grid_off + f.cell[2] * ch, grid_off + f.cell[3] * ch,
+            f.weight[0], f.weight[1], f.weight[2], f.weight[3]};
 }
 
 struct SampleMeta {
@@ -235,8 +219,8 @@ TrainedParams trainOnCpu(const PreparedTrainingData& prep) {
                     const float u = (static_cast<float>(px) + 0.5f) / static_cast<float>(mi.width);
                     const float v = (static_cast<float>(py) + 0.5f) / static_cast<float>(mi.height);
 
-                    const auto b0 = computeBilerp(mi.g0_float_offset, mi.g0_width, mi.g0_height, prep.config.grid0_channels, u, v);
-                    const auto b1 = computeBilerp(mi.g1_float_offset, mi.g1_width, mi.g1_height, prep.config.grid1_channels, u, v);
+                    const auto b0 = computeBilerp(mi.g0_float_offset, mi.g0_width, mi.g0_height, prep.config.grid0_channels, prep.grid_flags, u, v);
+                    const auto b1 = computeBilerp(mi.g1_float_offset, mi.g1_width, mi.g1_height, prep.config.grid1_channels, prep.grid_flags, u, v);
                     batch_meta[idx] = {b0, b1, mi.target_float_offset + (py * mi.width + px) * prep.num_channels};
                     const auto bases = cornerBases(batch_meta[idx]);
                     for (uint32_t k = 0; k < kCorners; ++k) {

@@ -1,4 +1,5 @@
 #include <doctest/doctest.h>
+#include "../common/edge_quality.hpp"
 #include <cyntc/encode/encoder.hpp>
 
 #include <cmath>
@@ -108,4 +109,15 @@ TEST_CASE("GPU Vulkan/Slang encoder with a partial last workgroup") {
     CHECK(rep.final_loss > 0.0);
     CHECK(rep.mip0_metrics_fp32.psnr_db > 25.0);
     CHECK(rep.mip0_metrics_dp4a.psnr_db > 23.0);
+}
+
+TEST_CASE("GPU encoder: the left and top borders are as good as the right and bottom ones") {
+    REQUIRE(cyntc::isGpuEncoderAvailable(nullptr));
+    const auto img = cyntc::test::makeMirroredTexture(64, 64);
+    cyntc::CntcAsset asset{};
+    const auto rep = cyntc::encodeTextures(cyntc::test::edgeConfig(cyntc::EncodeBackend::Gpu), {img}, asset);
+    REQUIRE_MESSAGE(rep.ok, rep.error);
+    const auto q = cyntc::test::measureEdges(asset, img);
+    MESSAGE("PSNR of the 2-pixel bands: left and top " << q.low_db << " dB, right and bottom " << q.high_db << " dB");
+    CHECK(q.low_db > q.high_db - 2.0);
 }

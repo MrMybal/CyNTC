@@ -74,6 +74,59 @@ void readLatentChunk4<TLatent : ICynnlBytes>(
     }
 }
 
+// The cells of a latent grid read at a texture coordinate, for the decoders and for the trainer.
+// include/cyntc/core/grid_sampling.hpp is the same for the CPU: both must stay equal, or a file does
+// not look the same on the CPU and on the GPU.
+
+// Two cells next to each other along one axis, and the weight of the second one.
+struct GridAxis {
+    uint first;
+    uint second;
+    float t;
+};
+
+GridAxis gridAxis(float coord, uint cells, uint gridFlags) {
+    float g = coord * float(cells) - 0.5;
+    float f = floor(g);
+    int last = int(cells) - 1;
+    int i = int(f); // -1 before the centre of the first cell
+    int first = clamp(i, 0, last);
+    // Files of format 1.x were trained with a second cell counted from the clamped first one.
+    int beforeSecond = ((gridFlags & CYNTC_GRID_UNCLAMPED_NEXT) != 0u) ? min(i, last) : first;
+    GridAxis a;
+    a.first = uint(first);
+    a.second = uint(clamp(beforeSecond + 1, 0, last));
+    a.t = g - f;
+    return a;
+}
+
+// Bilinear footprint: cells (y * width + x) and weights of (x0, y0), (x1, y0), (x0, y1), (x1, y1).
+public struct CyntcGridFootprint {
+    public uint cell00;
+    public uint cell10;
+    public uint cell01;
+    public uint cell11;
+    public float w00;
+    public float w10;
+    public float w01;
+    public float w11;
+};
+
+public CyntcGridFootprint cyntcGridFootprint(float u, float v, uint width, uint height, uint gridFlags) {
+    GridAxis x = gridAxis(u, width, gridFlags);
+    GridAxis y = gridAxis(v, height, gridFlags);
+    CyntcGridFootprint f;
+    f.cell00 = y.first * width + x.first;
+    f.cell10 = y.first * width + x.second;
+    f.cell01 = y.second * width + x.first;
+    f.cell11 = y.second * width + x.second;
+    f.w00 = (1.0 - x.t) * (1.0 - y.t);
+    f.w10 = x.t * (1.0 - y.t);
+    f.w01 = (1.0 - x.t) * y.t;
+    f.w11 = x.t * y.t;
+    return f;
+}
+
 public void cyntcSampleGridBilinear<TLatent : ICynnlBytes>(
     TLatent latentBuf,
     uint grid_byte_offset,
@@ -81,42 +134,22 @@ public void cyntcSampleGridBilinear<TLatent : ICynnlBytes>(
     uint gh,
     uint channels,
     uint latent_format,
+    uint grid_flags,
     float u,
     float v,
     uint dst_offset,
     inout float out_vec[CYNTC_MAX_HIDDEN_DIM])
 {
-    float gx = u * float(gw) - 0.5;
-    float gy = v * float(gh) - 0.5;
-
-    float fx = floor(gx);
-    float fy = floor(gy);
-    float tx = gx - fx;
-    float ty = gy - fy;
-
-    int ix0 = clamp(int(fx), 0, int(gw) - 1);
-    int iy0 = clamp(int(fy), 0, int(gh) - 1);
-    int ix1 = clamp(ix0 + 1, 0, int(gw) - 1);
-    int iy1 = clamp(iy0 + 1, 0, int(gh) - 1);
-
-    float w00 = (1.0 - tx) * (1.0 - ty);
-    float w10 = tx * (1.0 - ty);
-    float w01 = (1.0 - tx) * ty;
-    float w11 = tx * ty;
-
-    uint t00 = uint(iy0) * gw + uint(ix0);
-    uint t10 = uint(iy0) * gw + uint(ix1);
-    uint t01 = uint(iy1) * gw + uint(ix0);
-    uint t11 = uint(iy1) * gw + uint(ix1);
+    CyntcGridFootprint f = cyntcGridFootprint(u, v, gw, gh, grid_flags);
 
     for (uint c = 0; c < channels; c += 4) {
         float4 v00, v10, v01, v11;
-        readLatentChunk4(latentBuf, grid_byte_offset, t00, channels, c, latent_format, v00);
-        readLatentChunk4(latentBuf, grid_byte_offset, t10, channels, c, latent_format, v10);
-        readLatentChunk4(latentBuf, grid_byte_offset, t01, channels, c, latent_format, v01);
-        readLatentChunk4(latentBuf, grid_byte_offset, t11, channels, c, latent_format, v11);
+        readLatentChunk4(latentBuf, grid_byte_offset, f.cell00, channels, c, latent_format, v00);
+        readLatentChunk4(latentBuf, grid_byte_offset, f.cell10, channels, c, latent_format, v10);
+        readLatentChunk4(latentBuf, grid_byte_offset, f.cell01, channels, c, latent_format, v01);
+        readLatentChunk4(latentBuf, grid_byte_offset, f.cell11, channels, c, latent_format, v11);
 
-        float4 val = w00 * v00 + w10 * v10 + w01 * v01 + w11 * v11;
+        float4 val = f.w00 * v00 + f.w10 * v10 + f.w01 * v01 + f.w11 * v11;
         out_vec[dst_offset + c + 0] = val.x;
         out_vec[dst_offset + c + 1] = val.y;
         out_vec[dst_offset + c + 2] = val.z;
@@ -142,11 +175,11 @@ public void cyntcBuildMlpInput<TMipGrids : ICynnlArray<CntcMipGridDesc>, TLatent
 
     cyntcSampleGridBilinear(
         latentBuf, mg.g0_byte_offset, mg.g0_width, mg.g0_height,
-        asset.grid0_channels, asset.latent_format, u, v, 0u, inputVec);
+        asset.grid0_channels, asset.latent_format, asset.grid_flags, u, v, 0u, inputVec);
 
     cyntcSampleGridBilinear(
         latentBuf, mg.g1_byte_offset, mg.g1_width, mg.g1_height,
-        asset.grid1_channels, asset.latent_format, u, v, asset.grid0_channels, inputVec);
+        asset.grid1_channels, asset.latent_format, asset.grid_flags, u, v, asset.grid0_channels, inputVec);
 
     float fx = u * float(mg.g0_width);
     float fy = v * float(mg.g0_height);

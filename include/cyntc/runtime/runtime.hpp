@@ -132,7 +132,7 @@ struct GpuAsset {
 // constants and samples the texture from any shader with cyntcSampleInline(). 0 when the runtime was
 // created without RuntimeCreateInfo::device_address_buffers.
 struct InlineAddresses {
-    uint64_t asset_info = 0;      // CntcGpuAssetInfo (48 bytes)
+    uint64_t asset_info = 0;      // CntcGpuAssetInfo (64 bytes)
     uint64_t mip_grids = 0;       // CntcMipGridDesc[num_mips]
     uint64_t latents = 0;         // latent grids (bytes)
     uint64_t channel_norms = 0;   // CntcChannelNorm[16]

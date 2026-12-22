@@ -1,4 +1,5 @@
 #include <cyntc/core/decoder_cpu.hpp>
+#include <cyntc/core/grid_sampling.hpp>
 
 #include <cynnl/core/mlp.hpp>
 #include <cynnl/core/numerics.hpp>
@@ -60,38 +61,17 @@ void sampleGridBilinear(
     uint32_t gh,
     uint32_t channels,
     LatentFormat fmt,
+    uint32_t grid_flags,
     float u,
     float v,
     float* out_vec) noexcept {
-    const float gx = u * static_cast<float>(gw) - 0.5f;
-    const float gy = v * static_cast<float>(gh) - 0.5f;
-
-    const float fx = std::floor(gx);
-    const float fy = std::floor(gy);
-    const float tx = gx - fx;
-    const float ty = gy - fy;
-
-    const int32_t ix0 = std::clamp(static_cast<int32_t>(fx), 0, static_cast<int32_t>(gw) - 1);
-    const int32_t iy0 = std::clamp(static_cast<int32_t>(fy), 0, static_cast<int32_t>(gh) - 1);
-    const int32_t ix1 = std::clamp(ix0 + 1, 0, static_cast<int32_t>(gw) - 1);
-    const int32_t iy1 = std::clamp(iy0 + 1, 0, static_cast<int32_t>(gh) - 1);
-
-    const float w00 = (1.0f - tx) * (1.0f - ty);
-    const float w10 = tx * (1.0f - ty);
-    const float w01 = (1.0f - tx) * ty;
-    const float w11 = tx * ty;
-
-    const uint32_t idx00 = (static_cast<uint32_t>(iy0) * gw + static_cast<uint32_t>(ix0)) * channels;
-    const uint32_t idx10 = (static_cast<uint32_t>(iy0) * gw + static_cast<uint32_t>(ix1)) * channels;
-    const uint32_t idx01 = (static_cast<uint32_t>(iy1) * gw + static_cast<uint32_t>(ix0)) * channels;
-    const uint32_t idx11 = (static_cast<uint32_t>(iy1) * gw + static_cast<uint32_t>(ix1)) * channels;
-
+    const GridFootprint f = gridFootprint(u, v, gw, gh, grid_flags);
     for (uint32_t c = 0; c < channels; ++c) {
-        const float v00 = readLatentElem(grid_base, idx00 + c, fmt);
-        const float v10 = readLatentElem(grid_base, idx10 + c, fmt);
-        const float v01 = readLatentElem(grid_base, idx01 + c, fmt);
-        const float v11 = readLatentElem(grid_base, idx11 + c, fmt);
-        out_vec[c] = w00 * v00 + w10 * v10 + w01 * v01 + w11 * v11;
+        const float v00 = readLatentElem(grid_base, f.cell[0] * channels + c, fmt);
+        const float v10 = readLatentElem(grid_base, f.cell[1] * channels + c, fmt);
+        const float v01 = readLatentElem(grid_base, f.cell[2] * channels + c, fmt);
+        const float v11 = readLatentElem(grid_base, f.cell[3] * channels + c, fmt);
+        out_vec[c] = f.weight[0] * v00 + f.weight[1] * v10 + f.weight[2] * v01 + f.weight[3] * v11;
     }
 }
 
@@ -248,12 +228,12 @@ void sampleLatentGrids(
     sampleGridBilinear(
         asset.latent_data.data() + mg.g0_byte_offset,
         mg.g0_width, mg.g0_height, gh.grid0_channels, lfmt,
-        u, v, out_input_vec);
+        gh.flags, u, v, out_input_vec);
 
     sampleGridBilinear(
         asset.latent_data.data() + mg.g1_byte_offset,
         mg.g1_width, mg.g1_height, gh.grid1_channels, lfmt,
-        u, v, out_input_vec + gh.grid0_channels);
+        gh.flags, u, v, out_input_vec + gh.grid0_channels);
 
     const float fx = u * static_cast<float>(mg.g0_width);
     const float fy = v * static_cast<float>(mg.g0_height);

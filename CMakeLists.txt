@@ -191,6 +191,7 @@ if(CYNTC_BUILD_TESTS)
         tests/cpu/test_main.cpp
         tests/cpu/test_container.cpp
         tests/cpu/test_encoder_cpu.cpp
+        tests/cpu/test_grid_sampling.cpp
         tests/cpu/test_image_io.cpp
         tests/cpu/test_bcn_astc_ref.cpp
         tests/cpu/test_malformed.cpp

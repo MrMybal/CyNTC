@@ -7,9 +7,13 @@
 
 namespace cyntc {
 
-inline constexpr uint32_t kFormatVersionMajor = 1;
-inline constexpr uint32_t kFormatVersionMinor = 1; // 1.1: payload CRC32 (kFileFlagPayloadCrc32)
+// 2.0: CntcGridHeader::flags says how the latent grids are read. A reader of format 1 would ignore them
+// and decode something else, so it must refuse these files: hence the new major version.
+// 1.1: payload CRC32 (kFileFlagPayloadCrc32). Still read, and still written for an asset without grid flags.
+inline constexpr uint32_t kFormatVersionMajor = 2;
+inline constexpr uint32_t kFormatVersionMinor = 0;
 inline constexpr uint32_t kFormatVersion = (kFormatVersionMajor << 16) | kFormatVersionMinor;
+inline constexpr uint32_t kFormatVersion1 = (1u << 16) | 1u;
 
 inline constexpr std::array<uint8_t, 8> kFileMagic = {'C', 'Y', 'N', 'T', 'C', 0x00, 0x01, 0x00};
 
@@ -47,6 +51,17 @@ enum FileFlags : uint32_t {
     kFileFlagCompressedChunks = 1u << 4, // Per-chunk MIT LZ77 lossless disk compression
     kFileFlagPayloadCrc32     = 1u << 5, // CntcFileHeader::payload_crc32 covers every stored chunk byte
 };
+
+// How the latent grids are read (CntcGridHeader::flags). The network was trained with these rules: they
+// belong to the asset and never change afterwards.
+enum GridFlags : uint32_t {
+    kGridFlagNone          = 0,
+    kGridFlagUnclampedNext = 1u << 0, // Second cell = first cell + 1 before any clamping: before the centre of
+                                      // the first cell, both are that cell. Without it (format 1.x) the second
+                                      // cell is counted from the clamped first one, and the left and top edges
+                                      // of the texture lean towards the second cell.
+};
+inline constexpr uint32_t kKnownGridFlags = kGridFlagUnclampedNext;
 
 enum ChunkFlags : uint32_t {
     kChunkFlagNone       = 0,
@@ -155,7 +170,7 @@ struct alignas(4) CntcGridHeader {
     uint8_t  grid1_scale_log2 = 4; // 1/16 resolution
     uint8_t  pos_encoding_dims = 16;
     uint16_t num_mips = 1;
-    uint32_t reserved = 0;
+    uint32_t flags = kGridFlagNone; // GridFlags (0 in format 1.x)
 };
 static_assert(sizeof(CntcGridHeader) == 16, "CntcGridHeader must be 16 bytes");
 

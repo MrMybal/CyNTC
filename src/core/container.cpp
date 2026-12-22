@@ -185,6 +185,9 @@ IoResult validateAsset(const CntcAsset& asset) {
     if (gh.grid0_scale_log2 > kMaxGridScaleLog2 || gh.grid1_scale_log2 > kMaxGridScaleLog2) {
         return {false, "grid scale_log2 out of range [0..12]"};
     }
+    if ((gh.flags & ~kKnownGridFlags) != 0u) {
+        return {false, "Unknown latent grid flags (written by a newer version of CyNTC?)"};
+    }
     const uint32_t in_dim = gh.grid0_channels + gh.grid1_channels + gh.pos_encoding_dims;
     if (in_dim == 0 || in_dim > kMaxInDim || (in_dim % 16) != 0) {
         return {false, "Total MLP input dim (G0+G1+Pos) must be a multiple of 16 in [16..48]"};
@@ -503,7 +506,8 @@ IoResult serializeAsset(const CntcAsset& asset, std::vector<uint8_t>& out_bytes)
 
     CntcFileHeader hdr = asset.header;
     std::memcpy(hdr.magic, kFileMagic.data(), sizeof(hdr.magic));
-    hdr.version = kFormatVersion;
+    // An asset read from a file of format 1 keeps its reading rules, and older readers still understand it.
+    hdr.version = (asset.grid_header.flags != kGridFlagNone) ? kFormatVersion : kFormatVersion1;
     hdr.num_textures = static_cast<uint16_t>(asset.textures.size());
     hdr.num_mips = static_cast<uint16_t>(asset.mip_grids.size());
     hdr.num_mlps = static_cast<uint16_t>(asset.mlp_headers.size());
@@ -573,7 +577,8 @@ IoResult deserializeAssetImpl(const uint8_t* data, size_t size, CntcAsset& out_a
     if (std::memcmp(hdr.magic, kFileMagic.data(), sizeof(hdr.magic)) != 0) {
         return {false, "Invalid CNTC magic header"};
     }
-    if ((hdr.version >> 16) != kFormatVersionMajor) {
+    const uint32_t version_major = hdr.version >> 16;
+    if (version_major == 0u || version_major > kFormatVersionMajor) {
         return {false, "Unsupported CNTC major version"};
     }
     if (hdr.total_file_size > size) {
@@ -648,6 +653,9 @@ IoResult deserializeAssetImpl(const uint8_t* data, size_t size, CntcAsset& out_a
                 return {false, "GRID chunk too small"};
             }
             std::memcpy(&asset.grid_header, cptr, sizeof(CntcGridHeader));
+            if (version_major < 2u) {
+                asset.grid_header.flags = kGridFlagNone; // a reserved field in format 1, never read
+            }
             const size_t mips_bytes = static_cast<size_t>(asset.grid_header.num_mips) * sizeof(CntcMipGridDesc);
             if (csize < sizeof(CntcGridHeader) + mips_bytes) {
                 return {false, "GRID chunk mip table truncated"};

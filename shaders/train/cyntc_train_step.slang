@@ -71,6 +71,7 @@ struct TrainPushConstants {
     uint  partial_exclusive;  // 1: one workgroup per slot (plain stores), 0: shared slots (atomics)
     uint  latent_slots;       // replicas of the latent gradient buffer (workgroup w adds into w % slots)
     uint  latent_stride;      // floats per replica (latent parameter count)
+    uint  grid_flags;         // CYNTC_GRID_* of the asset being trained
 };
 
 struct TrainMipInfo {
@@ -184,27 +185,16 @@ struct GridTap {
 };
 
 GridTap makeGridTap(uint grid_float_offset, uint gw, uint gh, uint channels, float u, float v) {
-    float gx = u * float(gw) - 0.5;
-    float gy = v * float(gh) - 0.5;
-    float fx = floor(gx);
-    float fy = floor(gy);
-    float tx = gx - fx;
-    float ty = gy - fy;
-
-    int ix0 = clamp(int(fx), 0, int(gw) - 1);
-    int iy0 = clamp(int(fy), 0, int(gh) - 1);
-    int ix1 = clamp(ix0 + 1, 0, int(gw) - 1);
-    int iy1 = clamp(iy0 + 1, 0, int(gh) - 1);
-
+    CyntcGridFootprint f = cyntcGridFootprint(u, v, gw, gh, pc.grid_flags); // same as the decoders
     GridTap tap;
-    tap.w00 = (1.0 - tx) * (1.0 - ty);
-    tap.w10 = tx * (1.0 - ty);
-    tap.w01 = (1.0 - tx) * ty;
-    tap.w11 = tx * ty;
-    tap.base00 = grid_float_offset + (uint(iy0) * gw + uint(ix0)) * channels;
-    tap.base10 = grid_float_offset + (uint(iy0) * gw + uint(ix1)) * channels;
-    tap.base01 = grid_float_offset + (uint(iy1) * gw + uint(ix0)) * channels;
-    tap.base11 = grid_float_offset + (uint(iy1) * gw + uint(ix1)) * channels;
+    tap.base00 = grid_float_offset + f.cell00 * channels;
+    tap.base10 = grid_float_offset + f.cell10 * channels;
+    tap.base01 = grid_float_offset + f.cell01 * channels;
+    tap.base11 = grid_float_offset + f.cell11 * channels;
+    tap.w00 = f.w00;
+    tap.w10 = f.w10;
+    tap.w01 = f.w01;
+    tap.w11 = f.w11;
     return tap;
 }
 

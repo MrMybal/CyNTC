@@ -140,7 +140,7 @@ namespace {
 using detail::fail;
 using detail::vkFailMessage;
 
-// Mirrors cyntc_types.slang CntcGpuAssetInfo (48 bytes)
+// Mirrors cyntc_types.slang CntcGpuAssetInfo (64 bytes)
 struct GpuAssetInfoUbo {
     uint32_t width;
     uint32_t height;
@@ -154,8 +154,10 @@ struct GpuAssetInfoUbo {
     uint32_t apply_denorm;
     uint32_t num_layers;
     uint32_t weight_format;
+    uint32_t grid_flags;
+    uint32_t pad[3];
 };
-static_assert(sizeof(GpuAssetInfoUbo) == 48);
+static_assert(sizeof(GpuAssetInfoUbo) == 64);
 
 // CyNNL's own C++ mirrors of its public Slang buffer structs (size/offset-checked by CyNNL):
 //   cynnl_mlp_inline.slang CynnlLayerDesc      -> cynnl::vk::LayerDesc
@@ -830,6 +832,7 @@ bool buildUploadPlan(const cynnl::vk::VkContext& ctx, const CntcAsset& asset, bo
     info_ubo.apply_denorm = apply_denorm ? 1u : 0u;
     info_ubo.num_layers = active_mlp->num_layers;
     info_ubo.weight_format = active_mlp->weight_format;
+    info_ubo.grid_flags = asset.grid_header.flags;
 
     // Unpack active MLP directly into CyNNL's inline & cooperative parameter layouts.
     // Every offset below was bounds-checked by validateUploadBounds(); reads are unaligned-safe.
