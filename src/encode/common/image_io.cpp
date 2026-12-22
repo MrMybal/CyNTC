@@ -274,6 +274,32 @@ uint32_t mipChainLength(uint32_t width, uint32_t height, uint32_t max_mips) noex
     return count;
 }
 
+namespace {
+
+// The source texels one target texel covers along an axis, and how much of each (box filter).
+struct AxisTaps {
+    uint32_t index[3];
+    float weight[3]; // their sum is the source size when it is odd, 2 otherwise
+    uint32_t count;
+};
+
+AxisTaps axisTaps(uint32_t source_size, uint32_t target) noexcept {
+    const uint32_t first = target * 2u;
+    if (source_size <= 1u) return {{0u, 0u, 0u}, {1.0f, 1.0f, 0.0f}, 2u};
+    if ((source_size & 1u) == 0u) return {{first, first + 1u, 0u}, {1.0f, 1.0f, 0.0f}, 2u};
+    // 2m + 1 texels into m: a target texel covers 2 + 1/m of them, starting target/m further than an
+    // even size would.
+    const uint32_t m = source_size >> 1;
+    return {{first, first + 1u, first + 2u},
+            {static_cast<float>(m - target), static_cast<float>(m), static_cast<float>(target + 1u)}, 3u};
+}
+
+float axisScale(uint32_t source_size) noexcept {
+    return (source_size > 1u && (source_size & 1u) != 0u) ? 1.0f / static_cast<float>(source_size) : 0.5f;
+}
+
+} // namespace
+
 FloatImage downsampleMip(const FloatImage& prev, ColorSpace color_space) {
     FloatImage next{};
     next.width = std::max(1u, prev.width >> 1);
@@ -284,36 +310,39 @@ FloatImage downsampleMip(const FloatImage& prev, ColorSpace color_space) {
 
     // sRGB: colour channels (all but a 4th alpha channel) are averaged in linear light.
     const uint32_t srgb_channels = (color_space == ColorSpace::SRGB) ? std::min(nc, 3u) : 0u;
-    // NormalXY: channels 0/1 hold a unit normal's X/Y in [0,1]; the 2x2 normals are averaged in 3D
+    // NormalXY: channels 0/1 hold a unit normal's X/Y in [0,1]; the normals are averaged in 3D
     // (Z reconstructed) and renormalized.
     const bool normal_xy = (color_space == ColorSpace::NormalXY) && nc >= 2;
+    const float scale = axisScale(prev.width) * axisScale(prev.height); // 0.25 for even sizes
 
     for (uint32_t y = 0; y < next.height; ++y) {
-        const uint32_t sy[2] = {std::min(y * 2u, prev.height - 1u), std::min(y * 2u + 1u, prev.height - 1u)};
+        const AxisTaps ty = axisTaps(prev.height, y);
         for (uint32_t x = 0; x < next.width; ++x) {
-            const uint32_t sx[2] = {std::min(x * 2u, prev.width - 1u), std::min(x * 2u + 1u, prev.width - 1u)};
-            const float* src[4];
-            for (int j = 0; j < 4; ++j) {
-                src[j] = prev.pixels.data() + (static_cast<size_t>(sy[j >> 1]) * prev.width + sx[j & 1]) * nc;
+            const AxisTaps tx = axisTaps(prev.width, x);
+            const float* src[9];
+            float weight[9];
+            uint32_t taps = 0;
+            for (uint32_t j = 0; j < ty.count; ++j) {
+                for (uint32_t i = 0; i < tx.count; ++i, ++taps) {
+                    src[taps] = prev.pixels.data() + (static_cast<size_t>(ty.index[j]) * prev.width + tx.index[i]) * nc;
+                    weight[taps] = ty.weight[j] * tx.weight[i];
+                }
             }
             float* dst = next.pixels.data() + (static_cast<size_t>(y) * next.width + x) * nc;
             for (uint32_t c = 0; c < nc; ++c) {
-                if (c < srgb_channels) {
-                    float lin = 0.0f;
-                    for (int j = 0; j < 4; ++j) lin += srgbToLinear(src[j][c]);
-                    dst[c] = linearToSrgb(0.25f * lin);
-                } else {
-                    dst[c] = 0.25f * (src[0][c] + src[1][c] + src[2][c] + src[3][c]);
-                }
+                const bool srgb = c < srgb_channels;
+                float sum = 0.0f;
+                for (uint32_t t = 0; t < taps; ++t) sum += weight[t] * (srgb ? srgbToLinear(src[t][c]) : src[t][c]);
+                dst[c] = srgb ? linearToSrgb(scale * sum) : scale * sum;
             }
             if (normal_xy) {
                 float n[3] = {0.0f, 0.0f, 0.0f};
-                for (int j = 0; j < 4; ++j) {
-                    const float nx = src[j][0] * 2.0f - 1.0f;
-                    const float ny = src[j][1] * 2.0f - 1.0f;
-                    n[0] += nx;
-                    n[1] += ny;
-                    n[2] += std::sqrt(std::max(0.0f, 1.0f - nx * nx - ny * ny));
+                for (uint32_t t = 0; t < taps; ++t) {
+                    const float nx = src[t][0] * 2.0f - 1.0f;
+                    const float ny = src[t][1] * 2.0f - 1.0f;
+                    n[0] += weight[t] * nx;
+                    n[1] += weight[t] * ny;
+                    n[2] += weight[t] * std::sqrt(std::max(0.0f, 1.0f - nx * nx - ny * ny));
                 }
                 const float len = std::sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
                 if (len > 1e-8f) {

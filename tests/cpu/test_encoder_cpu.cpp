@@ -245,6 +245,49 @@ TEST_CASE("Mip chain filters sRGB in linear light and renormalizes NormalXY norm
     CHECK(x == doctest::Approx(y).epsilon(1e-4));
 }
 
+TEST_CASE("Mips of odd sizes cover the whole image and do not shift") {
+    using cyntc::ColorSpace;
+    // A box filter: every source texel counts for the part of the target texel it covers.
+    const cyntc::FloatImage last{3, 1, 1, {0.0f, 0.0f, 1.0f}};
+    CHECK(cyntc::downsampleMip(last, ColorSpace::Linear).pixels[0] == doctest::Approx(1.0f / 3.0f));
+    const cyntc::FloatImage column{1, 3, 1, {0.0f, 0.0f, 1.0f}};
+    CHECK(cyntc::downsampleMip(column, ColorSpace::Linear).pixels[0] == doctest::Approx(1.0f / 3.0f));
+    CHECK(cyntc::downsampleMip(last, ColorSpace::SRGB).pixels[0] == doctest::Approx(cyntc::linearToSrgb(1.0f / 3.0f)));
+
+    // Corner of a 3x3 image, odd on both axes.
+    cyntc::FloatImage corner{3, 3, 1, std::vector<float>(9, 0.0f)};
+    corner.pixels[8] = 1.0f;
+    CHECK(cyntc::downsampleMip(corner, ColorSpace::Linear).pixels[0] == doctest::Approx(1.0f / 9.0f));
+
+    // Normals: the third column (tilted) weighs as much as the two others (straight up).
+    const cyntc::FloatImage normals{3, 1, 2, {0.5f, 0.5f, 0.5f, 0.5f, 0.8f, 0.5f}};
+    const auto n1 = cyntc::downsampleMip(normals, ColorSpace::NormalXY);
+    const float nx = 0.6f, nz = 2.0f + 0.8f;
+    CHECK(n1.pixels[0] == doctest::Approx(0.5f + 0.5f * nx / std::hypot(nx, nz)).epsilon(1e-5));
+
+    // A gradient stays in place at every level: texel i of n holds the value at (i + 0.5) / n. The
+    // texels cut in two leave a few hundredths of a texel, the same on both sides of the centre.
+    for (const uint32_t size : {1023u, 1000u, 517u}) {
+        cyntc::FloatImage level{size, 1, 1, std::vector<float>(size)};
+        for (uint32_t x = 0; x < size; ++x) level.pixels[x] = (static_cast<float>(x) + 0.5f) / static_cast<float>(size);
+        while (level.width > 4u) {
+            level = cyntc::downsampleMip(level, ColorSpace::Linear);
+            float worst = 0.0f; // in texels of the level
+            for (uint32_t x = 0; x < level.width; ++x) {
+                const float want = (static_cast<float>(x) + 0.5f) / static_cast<float>(level.width);
+                worst = std::max(worst, std::fabs(level.pixels[x] - want) * static_cast<float>(level.width));
+            }
+            CAPTURE(size);
+            CAPTURE(level.width);
+            CHECK(worst < 0.05f);
+        }
+    }
+
+    // A constant image keeps its value.
+    const cyntc::FloatImage grey{255, 77, 1, std::vector<float>(255 * 77, 0.3f)};
+    for (const float v : cyntc::downsampleMip(grey, ColorSpace::Linear).pixels) REQUIRE(v == doctest::Approx(0.3f).epsilon(1e-6));
+}
+
 TEST_CASE("HDR_Log textures train in log space and every decode path returns linear HDR") {
     const uint32_t w = 64, h = 64;
     cyntc::FloatImage hdr{w, h, 3, std::vector<float>(static_cast<size_t>(w) * h * 3)};

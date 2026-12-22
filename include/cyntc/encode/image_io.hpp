@@ -49,7 +49,8 @@ bool saveImagePng(
 // (0 = full chain) and kMaxMips.
 uint32_t mipChainLength(uint32_t width, uint32_t height, uint32_t max_mips) noexcept;
 
-// One 2x2 box-filtered level, filtered according to the texture's colour space:
+// One box-filtered level of half the size: 2 texels per axis, 3 weighted ones when the size is odd
+// (the whole image counts, and nothing shifts). Filtered according to the texture's colour space:
 //  * SRGB: colour channels (all but a 4th alpha channel) are averaged in linear light;
 //  * NormalXY: channels 0/1 (unit normal X/Y in [0,1]) are averaged as 3D normals and renormalized;
 //  * Linear / HDR_Log (linear HDR input): plain average.
