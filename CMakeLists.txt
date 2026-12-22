@@ -208,7 +208,7 @@ if(CYNTC_BUILD_TESTS)
         # Test-only program (hardware sampling of the transcoded blocks).
         cyntc_add_slang_shader(
             NAME hw_sample_verify
-            SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/shaders/runtime/cyntc_hw_sample_verify.slang"
+            SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/tests/vulkan/shaders/cyntc_hw_sample_verify.slang"
             ENTRY mainHwSampleVerify
             STAGE compute
             PROFILE spirv_1_5
