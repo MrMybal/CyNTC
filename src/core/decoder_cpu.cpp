@@ -43,6 +43,17 @@ inline float readLatentElem(const uint8_t* base, uint32_t idx, LatentFormat fmt)
     return static_cast<float>(q) * (1.0f / 127.0f);
 }
 
+// sum_k weight(k) * x[k] in the order of cynnl::CpuMlp (matVec, CyNNL 0.4.2): 8 lanes from 0, reduced
+// in a fixed order. The bias is added last. decodePixelCpu and decodeMipCpu give the same bits.
+template <typename WeightAt>
+inline float rowSum(uint32_t count, const float* x, WeightAt&& weight) noexcept {
+    float lane[8]{};
+    for (uint32_t k = 0; k < count; ++k) {
+        lane[k & 7u] += weight(k) * x[k];
+    }
+    return ((lane[0] + lane[4]) + (lane[2] + lane[6])) + ((lane[1] + lane[5]) + (lane[3] + lane[7]));
+}
+
 void sampleGridBilinear(
     const uint8_t* grid_base,
     uint32_t gw,
@@ -324,41 +335,32 @@ void decodePixelCpu(
         } else if (precision == CpuDecodePrecision::Float16) {
             // Exact match with cynnl::CpuMlp Fp16Emulated
             for (uint32_t o = 0; o < out_dim; ++o) {
-                float acc = cynnl::roundToFp16(biases[o]);
                 const float w_scale = scales[o];
-                for (uint32_t k = 0; k < in_dim; ++k) {
-                    float w = 0.0f;
+                const float sum = rowSum(in_dim, src, [&](uint32_t k) {
                     if (wfmt == WeightFormat::Float16) {
                         uint16_t hw = 0;
                         std::memcpy(&hw, w_ptr + (o * in_dim + k) * 2u, sizeof(uint16_t));
-                        w = cynnl::halfBitsToFloat(hw);
-                    } else {
-                        const int8_t wi = static_cast<int8_t>(w_ptr[o * in_dim + k]);
-                        w = cynnl::roundToFp16(static_cast<float>(wi) * w_scale);
+                        return cynnl::halfBitsToFloat(hw);
                     }
-                    acc += w * src[k];
-                }
-                const float pre = cynnl::roundToFp16(acc);
+                    const int8_t wi = static_cast<int8_t>(w_ptr[o * in_dim + k]);
+                    return cynnl::roundToFp16(static_cast<float>(wi) * w_scale);
+                });
+                const float pre = cynnl::roundToFp16(cynnl::roundToFp16(biases[o]) + sum);
                 const float post = is_last ? pre : cynnl::activateForward(act, pre, kCyntcLeakyAlpha);
                 dst[o] = is_last ? post : cynnl::roundToFp16(post);
             }
         } else {
             // Float32 reference (exact match with cynnl::CpuMlp Fp32)
             for (uint32_t o = 0; o < out_dim; ++o) {
-                float acc = biases[o];
                 const float w_scale = scales[o];
-                for (uint32_t k = 0; k < in_dim; ++k) {
-                    float w = 0.0f;
+                const float acc = biases[o] + rowSum(in_dim, src, [&](uint32_t k) {
                     if (wfmt == WeightFormat::Float16) {
                         uint16_t hw = 0;
                         std::memcpy(&hw, w_ptr + (o * in_dim + k) * 2u, sizeof(uint16_t));
-                        w = cynnl::halfBitsToFloat(hw);
-                    } else {
-                        const int8_t wi = static_cast<int8_t>(w_ptr[o * in_dim + k]);
-                        w = static_cast<float>(wi) * w_scale;
+                        return cynnl::halfBitsToFloat(hw);
                     }
-                    acc += w * src[k];
-                }
+                    return static_cast<float>(static_cast<int8_t>(w_ptr[o * in_dim + k])) * w_scale;
+                });
                 dst[o] = is_last ? acc : cynnl::activateForward(act, acc, kCyntcLeakyAlpha);
             }
         }

@@ -149,7 +149,7 @@ TEST_CASE("Standard48 (hidden width 48) trains and decodes through CyNNL CpuMlp,
             }
         }
         CAPTURE(static_cast<int>(prec));
-        CHECK(max_err < 1e-4f);
+        CHECK(max_err == 0.0f); // same bits: same arithmetic, same order of the sums
     }
 }
 

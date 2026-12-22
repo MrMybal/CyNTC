@@ -2,7 +2,7 @@
 
 What an engine that compiles CyNTC's sources itself (Cyngine does: it does not read CyNTC's CMake)
 needs to know. Kept up to date with every release; this one describes **CyNTC 0.2.1**, checked on
-**CyNNL 0.4.1** (0.4.0 or later is accepted).
+**CyNNL 0.4.2** (or later).
 
 ## Libraries and sources
 
@@ -128,7 +128,7 @@ with `tests/vulkan/shaders/cyntc_inline_parity*.slang`).
 
 ## 5. Dependencies
 
-CyNNL **0.4.0** or later, checked on 0.4.1 (`cynnl_core`, `cynnl_vk`; `find_package(CyNNL 0.4)` or `add_subdirectory` of a
+CyNNL **0.4.2** or later (`cynnl_core`, `cynnl_vk`; `find_package(CyNNL 0.4)` or `add_subdirectory` of a
 CyNNL source tree, `CYNNL_DIR`). No other Cy* library.
 
 Third-party code, all in `third_party/` with its licence (see `third_party/README.md`):

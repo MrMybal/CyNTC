@@ -6,10 +6,10 @@ on:
   pull_request:
 
 env:
-  # CyNNL is pinned to an exact commit (CyNNL 0.4.1, "lazy pipelines, FP16 auto width limit, test
-  # host cache") so every run builds against the same library; bump it deliberately together with
+  # CyNNL is pinned to an exact commit (CyNNL 0.4.2, "Periodic grid: plain grids keep their CPU
+  # speed") so every run builds against the same library; bump it deliberately together with
   # cmake/ImportCyNNL.cmake.
-  CYNNL_REF: 7f047a55d3abf91d0cb58737049c1eff28725754
+  CYNNL_REF: 5efc12804f7f4b02fa16c03aa9db0d3f268ec91c
 
 jobs:
   cpu-headless:
