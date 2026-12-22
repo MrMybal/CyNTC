@@ -91,8 +91,16 @@ uint readHintByte(uint hintsInfo, int blockX, int blockY) {
     if ((hintsInfo & 0x80000000u) == 0u) return 0xFFu;
     uint hintsOff = hintsInfo & 0x7FFFFFFFu;
     uint mipBlocksY = (pc.target_height + 3u) >> 2u;
-    uint bx = uint(clamp(blockX, 0, int(pc.mip_blocks_x) - 1));
-    uint by = uint(clamp(blockY, 0, int(mipBlocksY) - 1));
+    // The border of a tile that repeats has the blocks of the opposite edge, unless the size is not a
+    // multiple of 4: the blocks there are cut elsewhere and have no hint.
+    bool outX = blockX < 0 || blockX >= int(pc.mip_blocks_x);
+    bool outY = blockY < 0 || blockY >= int(mipBlocksY);
+    if ((outX && (gAsset.grid_flags & CYNTC_GRID_WRAP_X) != 0u && (pc.target_width & 3u) != 0u) ||
+        (outY && (gAsset.grid_flags & CYNTC_GRID_WRAP_Y) != 0u && (pc.target_height & 3u) != 0u)) {
+        return 0xFFu;
+    }
+    uint bx = uint(cyntcEdgeIndex(blockX, pc.mip_blocks_x, gAsset.grid_flags, CYNTC_GRID_WRAP_X));
+    uint by = uint(cyntcEdgeIndex(blockY, mipBlocksY, gAsset.grid_flags, CYNTC_GRID_WRAP_Y));
     uint byteIdx = hintsOff + by * pc.mip_blocks_x + bx;
     uint word = gBc7Hints.Load(byteIdx & ~3u);
     return (word >> ((byteIdx & 3u) * 8u)) & 0xFFu;
@@ -189,8 +197,8 @@ public void mainTileBcnCoopMat(
     {
         uint lx = pxInBlk & 3u;
         uint ly = pxInBlk >> 2u;
-        int px = clamp(pc.tile_origin_px_x + int(localBlkX * 4u + lx), 0, int(pc.target_width) - 1);
-        int py = clamp(pc.tile_origin_px_y + int(localBlkY * 4u + ly), 0, int(pc.target_height) - 1);
+        int px = cyntcEdgeIndex(pc.tile_origin_px_x + int(localBlkX * 4u + lx), pc.target_width, gAsset.grid_flags, CYNTC_GRID_WRAP_X);
+        int py = cyntcEdgeIndex(pc.tile_origin_px_y + int(localBlkY * 4u + ly), pc.target_height, gAsset.grid_flags, CYNTC_GRID_WRAP_Y);
         float2 uv = float2(
             (float(px) + 0.5) / float(pc.target_width),
             (float(py) + 0.5) / float(pc.target_height));
@@ -309,8 +317,8 @@ public void mainTileAstc6x6CoopMat(
             uint pIdx = batchStart + lane; // 0..143 inside 12x12 super-block
             uint sx = pIdx % 12u;
             uint sy = pIdx / 12u;
-            int px = clamp(pc.tile_origin_px_x + int(baseBlkX * 6u + sx), 0, int(pc.target_width) - 1);
-            int py = clamp(pc.tile_origin_px_y + int(baseBlkY * 6u + sy), 0, int(pc.target_height) - 1);
+            int px = cyntcEdgeIndex(pc.tile_origin_px_x + int(baseBlkX * 6u + sx), pc.target_width, gAsset.grid_flags, CYNTC_GRID_WRAP_X);
+            int py = cyntcEdgeIndex(pc.tile_origin_px_y + int(baseBlkY * 6u + sy), pc.target_height, gAsset.grid_flags, CYNTC_GRID_WRAP_Y);
             float2 uv = float2(
                 (float(px) + 0.5) / float(pc.target_width),
                 (float(py) + 0.5) / float(pc.target_height));

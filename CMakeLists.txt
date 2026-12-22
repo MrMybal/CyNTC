@@ -213,6 +213,7 @@ if(CYNTC_BUILD_TESTS)
             tests/vulkan/test_record_forms.cpp
             tests/vulkan/test_inline_parity.cpp
             tests/vulkan/test_block_encoders.cpp
+            tests/vulkan/test_wrap.cpp
         )
         # Test-only program (hardware sampling of the transcoded blocks).
         cyntc_add_slang_shader(

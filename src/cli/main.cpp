@@ -30,6 +30,7 @@ void printUsage() {
               << "  --steps <N>                 Override training step count\n"
               << "  --batch <N>                 Override mini-batch size\n"
               << "  --mips <N>                  Max mip count (1=base only, 0=full chain)\n"
+              << "  --wrap <none|x|y|xy>        Axes along which the texture repeats: no seam when tiled (default: none)\n"
               << "  --latent-format <int8|fp16> Latent grid storage format (default: int8)\n"
               << "  --weight-format <int8|fp16> MLP weight storage format (default: int8)\n"
               << "  --bc7-hints                 Precompute optional BCH7 mode/partition hints chunk\n"
@@ -121,6 +122,13 @@ int runCli(const std::vector<std::string>& args) {
         } else if (arg == "--mips") {
             cfg.max_mips = needUint("--mips");
             cfg.generate_mipmaps = (cfg.max_mips != 1);
+        } else if (arg == "--wrap") {
+            const std::string axes = needVal("--wrap");
+            if (axes != "none" && axes != "x" && axes != "y" && axes != "xy") {
+                throw CliError("--wrap must be none, x, y or xy");
+            }
+            cfg.wrap_x = (axes == "x" || axes == "xy");
+            cfg.wrap_y = (axes == "y" || axes == "xy");
         } else if (arg == "--latent-format") {
             cfg.latent_format = needEnum("--latent-format", cyntc::parseLatentFormat);
         } else if (arg == "--weight-format") {

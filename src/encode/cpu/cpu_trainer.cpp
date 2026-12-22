@@ -247,8 +247,8 @@ TrainedParams trainOnCpu(const PreparedTrainingData& prep) {
                     sampleGrid(b0, prep.config.grid0_channels, 0u);
                     sampleGrid(b1, prep.config.grid1_channels, prep.config.grid0_channels);
 
-                    const float fx = u * static_cast<float>(mi.g0_width);
-                    const float fy = v * static_cast<float>(mi.g0_height);
+                    const float fx = positionalCoord(u, mi.g0_width, prep.grid_flags, kGridFlagWrapX);
+                    const float fy = positionalCoord(v, mi.g0_height, prep.grid_flags, kGridFlagWrapY);
                     const float lod_norm = (!prep.is_cluster_mode && prep.num_mips > 1u)
                         ? (static_cast<float>(mip) / static_cast<float>(prep.num_mips - 1u))
                         : 0.0f;

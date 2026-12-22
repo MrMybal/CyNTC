@@ -392,6 +392,7 @@ bool appendMaterial(
 bool finalizePreparedData(PreparedTrainingData& prep, std::string& err) {
     const auto& cfg = prep.config;
     prep.num_mips = static_cast<uint32_t>(prep.mips.size());
+    prep.grid_flags = kGridFlagUnclampedNext | (cfg.wrap_x ? kGridFlagWrapX : 0u) | (cfg.wrap_y ? kGridFlagWrapY : 0u);
     uint64_t latent_cursor = 0;
     for (auto& tm : prep.mips) {
         const uint32_t s0 = cfg.grid0_scale_log2;

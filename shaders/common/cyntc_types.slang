@@ -19,6 +19,8 @@ public static const uint CYNTC_WEIGHT_FP16         = 1;
 
 // Mirrors cyntc::GridFlags (how the latent grids are read)
 public static const uint CYNTC_GRID_UNCLAMPED_NEXT = 1u << 0;
+public static const uint CYNTC_GRID_WRAP_X         = 1u << 1;
+public static const uint CYNTC_GRID_WRAP_Y         = 1u << 2;
 
 public static const uint CYNTC_ACT_HARDSWISH  = 0;
 public static const uint CYNTC_ACT_LEAKY_RELU = 1;

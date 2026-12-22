@@ -193,6 +193,8 @@ bool loadEncodeConfigJson(const std::filesystem::path& path, EncodeConfig& out_c
         if (j.contains("grid1_scale_log2")) out_cfg.grid1_scale_log2 = requireUint(j, "grid1_scale_log2");
         if (j.contains("pos_encoding_dims")) out_cfg.pos_encoding_dims = requireUint(j, "pos_encoding_dims");
         if (j.contains("mlp_id")) out_cfg.mlp_id = requireUint(j, "mlp_id");
+        if (j.contains("wrap_x")) out_cfg.wrap_x = j["wrap_x"].get<bool>();
+        if (j.contains("wrap_y")) out_cfg.wrap_y = j["wrap_y"].get<bool>();
         if (j.contains("generate_mipmaps")) out_cfg.generate_mipmaps = j["generate_mipmaps"].get<bool>();
         if (j.contains("max_mips")) out_cfg.max_mips = requireUint(j, "max_mips");
         if (j.contains("generate_bc7_hints")) out_cfg.generate_bc7_hints = j["generate_bc7_hints"].get<bool>();
@@ -250,6 +252,8 @@ std::string toJsonString(const EncodeConfig& cfg) {
     j["grid1_scale_log2"] = cfg.grid1_scale_log2;
     j["pos_encoding_dims"] = cfg.pos_encoding_dims;
     j["mlp_id"] = cfg.mlp_id;
+    j["wrap_x"] = cfg.wrap_x;
+    j["wrap_y"] = cfg.wrap_y;
     j["max_mips"] = cfg.max_mips;
     j["num_steps"] = cfg.num_steps;
     j["batch_size"] = cfg.batch_size;

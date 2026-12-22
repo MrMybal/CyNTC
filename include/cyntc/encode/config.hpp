@@ -52,6 +52,11 @@ struct EncodeConfig {
     uint32_t pos_encoding_dims = 16;  // 8 or 16
     uint32_t mlp_id = 0;
 
+    // The texture is made to repeat along this axis (a floor, a wall): its opposite edges are trained as
+    // neighbours and no seam shows. Leave false for a texture that is not tiled.
+    bool wrap_x = false;
+    bool wrap_y = false;
+
     bool generate_mipmaps = true;
     uint32_t max_mips = 1;            // 1 = mip 0 only; 0 = full mip chain down to 4x4
     bool generate_bc7_hints = false;  // Optional BCH7 chunk (1 byte/4x4 block) to accelerate GPU BC7 encoding

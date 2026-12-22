@@ -17,6 +17,8 @@ constexpr uint32_t kMaxFusedOutputs = 4u;
 struct TileDecompressParams {
     uint32_t texture_index = 0;
     uint32_t mip_level = 0;
+    // The tile may start before the texture or end after it (border). The pixels there are those of the edge,
+    // or those of the opposite edge along an axis that repeats (kGridFlagWrapX / kGridFlagWrapY of the asset).
     int32_t  tile_origin_px_x = 0;
     int32_t  tile_origin_px_y = 0;
     uint32_t tile_blocks_x = 0;         // Number of blocks (4x4 or 6x6) along X

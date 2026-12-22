@@ -47,7 +47,7 @@ struct PreparedTrainingData {
     std::vector<TrainerLayerDesc> layers;
 
     std::vector<float> target_pixels; // Normalized network target [0..1] for all mips concatenated
-    uint32_t grid_flags = kGridFlagUnclampedNext; // GridFlags of the asset being trained
+    uint32_t grid_flags = 0; // GridFlags of the asset being trained (finalizePreparedData)
     uint32_t total_latent_floats = 0;
     uint32_t total_mlp_floats = 0;
     bool is_cluster_mode = false; // Uniform sampling across entries + lod_norm = 0.0 for shared-MLP cluster training

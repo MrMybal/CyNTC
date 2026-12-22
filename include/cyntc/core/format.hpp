@@ -60,8 +60,12 @@ enum GridFlags : uint32_t {
                                       // the first cell, both are that cell. Without it (format 1.x) the second
                                       // cell is counted from the clamped first one, and the left and top edges
                                       // of the texture lean towards the second cell.
+    kGridFlagWrapX         = 1u << 1, // The texture repeats along X: beyond an edge, the grids go on with the
+                                      // cells of the opposite edge and the positional encoding is periodic, so a
+                                      // tiled surface shows no seam. Without it, the edge cells are held.
+    kGridFlagWrapY         = 1u << 2, // Same along Y.
 };
-inline constexpr uint32_t kKnownGridFlags = kGridFlagUnclampedNext;
+inline constexpr uint32_t kKnownGridFlags = kGridFlagUnclampedNext | kGridFlagWrapX | kGridFlagWrapY;
 
 enum ChunkFlags : uint32_t {
     kChunkFlagNone       = 0,

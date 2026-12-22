@@ -165,6 +165,7 @@ TEST_CASE("Swizzle names the channels of the file, from C++, JSON and encodeFrom
     };
     EncodeConfig cfg{};
     REQUIRE_MESSAGE(config("\"swizzle\": \"gb\"", cfg), err);
+    CHECK_FALSE((cfg.wrap_x || cfg.wrap_y));
     CHECK(cfg.textures[0].swizzle == "gb");
     CHECK(cfg.textures[0].channel_count == 2u);
     CHECK_FALSE(config("\"swizzle\": \"gb\", \"channels\": 3", cfg));

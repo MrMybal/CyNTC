@@ -2,6 +2,8 @@
 #include <doctest/doctest.h>
 
 #include "../common/edge_quality.hpp"
+#include "../common/tiling.hpp"
+#include "scratch_dir.hpp"
 
 #include <cyntc/core/container.hpp>
 #include <cyntc/core/decoder_cpu.hpp>
@@ -207,4 +209,96 @@ TEST_CASE("Files of format 1 keep their reading rules, new ones are format 2") {
     forged = old_bytes;
     forge(forged, 0x00030000u, kGridFlagNone);
     CHECK_FALSE(deserializeAsset(forged.data(), forged.size(), back).ok);
+}
+
+TEST_CASE("Textures that repeat: the latents and the positional encoding go on across the edges") {
+    // Grids of 18 x 9 and 5 x 3 cells: not multiples of the longest wave of the positional encoding.
+    for (const uint32_t pos_dims : {8u, 16u}) {
+        for (const uint32_t wrap : {0u, static_cast<uint32_t>(kGridFlagWrapX), static_cast<uint32_t>(kGridFlagWrapY),
+                                    static_cast<uint32_t>(kGridFlagWrapX | kGridFlagWrapY)}) {
+            EncodeConfig cfg{};
+            cfg.backend = EncodeBackend::Cpu;
+            cfg.num_steps = 30;
+            cfg.batch_size = 512;
+            cfg.max_mips = 0;
+            cfg.pos_encoding_dims = pos_dims;
+            cfg.grid1_channels = pos_dims == 8u ? 16u : 8u;
+            cfg.wrap_x = (wrap & kGridFlagWrapX) != 0u;
+            cfg.wrap_y = (wrap & kGridFlagWrapY) != 0u;
+            cfg.textures = {{"t", {}, 3, ColorSpace::Linear}};
+            CntcAsset a{};
+            const auto rep = encodeTextures(cfg, {test::makeTiledTexture(70, 36)}, a);
+            REQUIRE_MESSAGE(rep.ok, rep.error);
+            CAPTURE(pos_dims);
+            CAPTURE(wrap);
+            CHECK(a.grid_header.flags == (kGridFlagUnclampedNext | wrap));
+            const auto bytes = toBytes(a);
+            CntcAsset back{};
+            REQUIRE(deserializeAsset(bytes.data(), bytes.size(), back).ok);
+            CHECK(back.grid_header.flags == a.grid_header.flags);
+
+            const uint32_t dims = a.mlp_headers[0].layer_dims[0];
+            for (uint32_t m = 0; m < a.mip_grids.size(); ++m) {
+                CAPTURE(m);
+                float step_x = 0.0f, step_y = 0.0f, period = 0.0f;
+                for (const float t : {0.07f, 0.31f, 0.5f, 0.83f}) {
+                    const auto left = inputAt(a, m, 1e-6f, t), right = inputAt(a, m, 1.0f - 1e-6f, t);
+                    const auto top = inputAt(a, m, t, 1e-6f), bottom = inputAt(a, m, t, 1.0f - 1e-6f);
+                    for (uint32_t c = 0; c < dims; ++c) {
+                        step_x = std::max(step_x, std::fabs(left[c] - right[c]));
+                        step_y = std::max(step_y, std::fabs(top[c] - bottom[c]));
+                    }
+                    // One texture further, or one before: the same place.
+                    const auto here = inputAt(a, m, t, t);
+                    const auto there = inputAt(a, m, cfg.wrap_x ? t + 1.0f : t, cfg.wrap_y ? t - 1.0f : t);
+                    for (uint32_t c = 0; c < dims; ++c) period = std::max(period, std::fabs(here[c] - there[c]));
+                }
+                if (cfg.wrap_x) CHECK(step_x < 1e-3f);
+                if (cfg.wrap_y) CHECK(step_y < 1e-3f);
+                CHECK(period < 1e-3f);
+                if (m == 0u && !cfg.wrap_x) CHECK(step_x > 0.05f); // the edges are held, as before
+                if (m == 0u && !cfg.wrap_y) CHECK(step_y > 0.05f);
+            }
+        }
+    }
+}
+
+TEST_CASE("Axes that repeat are read from the JSON configuration") {
+    const test::ScratchDir dir;
+    for (const std::string json : {"{\"wrap_x\": true}", "{\"wrap_y\": true, \"wrap_x\": false}", "{}"}) {
+        CAPTURE(json);
+        const auto path = dir.path / "config.json";
+        REQUIRE(writeFileBytes(path, json.data(), json.size()).ok);
+        EncodeConfig cfg{};
+        std::string err;
+        REQUIRE_MESSAGE(loadEncodeConfigJson(path, cfg, err), err);
+        CHECK(cfg.wrap_x == (json.find("\"wrap_x\": true") != std::string::npos));
+        CHECK(cfg.wrap_y == (json.find("\"wrap_y\": true") != std::string::npos));
+        const auto saved = toJsonString(cfg);
+        CHECK(saved.find(cfg.wrap_x ? "\"wrap_x\": true" : "\"wrap_x\": false") != std::string::npos);
+        CHECK(saved.find(cfg.wrap_y ? "\"wrap_y\": true" : "\"wrap_y\": false") != std::string::npos);
+    }
+}
+
+TEST_CASE("CPU encoder: a texture that repeats has no seam, for the same quality") {
+    const auto img = test::makeTiledTexture(64, 64);
+    double psnr[2]{};
+    for (const bool wrap : {false, true}) {
+        auto cfg = test::edgeConfig(EncodeBackend::Cpu);
+        cfg.wrap_x = cfg.wrap_y = wrap;
+        CntcAsset a{};
+        const auto rep = encodeTextures(cfg, {img}, a);
+        REQUIRE_MESSAGE(rep.ok, rep.error);
+        psnr[wrap] = rep.mip0_metrics_fp32.psnr_db;
+        const auto seam = test::measureSeam(a, 0);
+        MESSAGE("wrap " << wrap << ": step at the seam " << seam.along_x << " (x) " << seam.along_y << " (y), "
+                << psnr[wrap] << " dB");
+        if (wrap) {
+            CHECK(seam.along_x < 2e-3f);
+            CHECK(seam.along_y < 2e-3f);
+        } else {
+            CHECK(std::max(seam.along_x, seam.along_y) > 0.02f);
+        }
+    }
+    CHECK(psnr[1] > psnr[0] - 1.0);
 }

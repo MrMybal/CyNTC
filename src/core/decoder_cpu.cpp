@@ -235,8 +235,8 @@ void sampleLatentGrids(
         mg.g1_width, mg.g1_height, gh.grid1_channels, lfmt,
         gh.flags, u, v, out_input_vec + gh.grid0_channels);
 
-    const float fx = u * static_cast<float>(mg.g0_width);
-    const float fy = v * static_cast<float>(mg.g0_height);
+    const float fx = positionalCoord(u, mg.g0_width, gh.flags, kGridFlagWrapX);
+    const float fy = positionalCoord(v, mg.g0_height, gh.flags, kGridFlagWrapY);
     const float lod_norm = (asset.mip_grids.size() > 1)
         ? static_cast<float>(safe_mip) / static_cast<float>(asset.mip_grids.size() - 1u)
         : 0.0f;

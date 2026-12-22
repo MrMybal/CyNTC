@@ -79,6 +79,7 @@ cyntc::CntcAsset encodeAsset(uint32_t width = W, uint32_t height = H, uint32_t m
     cfg.num_steps = 150;
     cfg.batch_size = 1024;
     cfg.max_mips = max_mips;
+    cfg.wrap_x = true; // inline and Mode A must agree on an axis that repeats and on one that does not
     cfg.textures = {{"albedo", {}, CH, cyntc::ColorSpace::Linear, cyntc::DesktopFormat::BC7, cyntc::ArmFormat::ASTC_4x4}};
     cyntc::CntcAsset asset{};
     const auto rep = cyntc::encodeTextures(cfg, {img}, asset);

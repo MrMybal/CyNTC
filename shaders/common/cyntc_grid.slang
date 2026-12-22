@@ -85,19 +85,42 @@ struct GridAxis {
     float t;
 };
 
-GridAxis gridAxis(float coord, uint cells, uint gridFlags) {
+// Cell, pixel or block `i` of an axis of `size` when it can be outside (the border of a tile): on an axis
+// that repeats, the one of the next repetition, else the nearest one of the texture.
+// wrapFlag: CYNTC_GRID_WRAP_X or CYNTC_GRID_WRAP_Y, the flag of this axis.
+public int cyntcEdgeIndex(int i, uint size, uint gridFlags, uint wrapFlag) {
+    int n = int(size);
+    if ((gridFlags & wrapFlag) != 0u) {
+        // Vulkan leaves the remainder of a negative number undefined: divide positive ones only.
+        return (i < 0) ? n - 1 - (-(i + 1)) % n : i % n;
+    }
+    return clamp(i, 0, n - 1);
+}
+
+GridAxis gridAxis(float coord, uint cells, uint gridFlags, uint wrapFlag) {
     float g = coord * float(cells) - 0.5;
     float f = floor(g);
     int last = int(cells) - 1;
     int i = int(f); // -1 before the centre of the first cell
-    int first = clamp(i, 0, last);
+    int first = cyntcEdgeIndex(i, cells, gridFlags, wrapFlag);
     // Files of format 1.x were trained with a second cell counted from the clamped first one.
     int beforeSecond = ((gridFlags & CYNTC_GRID_UNCLAMPED_NEXT) != 0u) ? min(i, last) : first;
+    int second = clamp(beforeSecond + 1, 0, last);
+    if ((gridFlags & wrapFlag) != 0u) second = (first == last) ? 0 : first + 1;
     GridAxis a;
     a.first = uint(first);
-    a.second = uint(clamp(beforeSecond + 1, 0, last));
+    a.second = uint(second);
     a.t = g - f;
     return a;
+}
+
+// Position along an axis for the positional encoding, whose longest wave covers 4 cells of G0. On an axis
+// that repeats, a whole number of these waves must fit: the length is the next multiple of 4.
+// The other product is the one of gridAxis, on purpose: with another expression the driver no longer shares
+// it, rounds differently, and the files of format 1.x do not decode to the same bits.
+public float cyntcPositionalCoord(float coord, uint cells, uint gridFlags, uint wrapFlag) {
+    float plain = coord * float(cells);
+    return ((gridFlags & wrapFlag) != 0u) ? coord * float((cells + 3u) & ~3u) : plain;
 }
 
 // Bilinear footprint: cells (y * width + x) and weights of (x0, y0), (x1, y0), (x0, y1), (x1, y1).
@@ -113,8 +136,8 @@ public struct CyntcGridFootprint {
 };
 
 public CyntcGridFootprint cyntcGridFootprint(float u, float v, uint width, uint height, uint gridFlags) {
-    GridAxis x = gridAxis(u, width, gridFlags);
-    GridAxis y = gridAxis(v, height, gridFlags);
+    GridAxis x = gridAxis(u, width, gridFlags, CYNTC_GRID_WRAP_X);
+    GridAxis y = gridAxis(v, height, gridFlags, CYNTC_GRID_WRAP_Y);
     CyntcGridFootprint f;
     f.cell00 = y.first * width + x.first;
     f.cell10 = y.first * width + x.second;
@@ -181,8 +204,8 @@ public void cyntcBuildMlpInput<TMipGrids : ICynnlArray<CntcMipGridDesc>, TLatent
         latentBuf, mg.g1_byte_offset, mg.g1_width, mg.g1_height,
         asset.grid1_channels, asset.latent_format, asset.grid_flags, u, v, asset.grid0_channels, inputVec);
 
-    float fx = u * float(mg.g0_width);
-    float fy = v * float(mg.g0_height);
+    float fx = cyntcPositionalCoord(u, mg.g0_width, asset.grid_flags, CYNTC_GRID_WRAP_X);
+    float fy = cyntcPositionalCoord(v, mg.g0_height, asset.grid_flags, CYNTC_GRID_WRAP_Y);
     float lod_norm = (asset.num_mips > 1u) ? (float(safe_mip) / float(asset.num_mips - 1u)) : 0.0;
 
     cyntcComputePositionalEncoding(

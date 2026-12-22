@@ -87,8 +87,16 @@ uint readHintByte(uint hintsInfo, int blockX, int blockY) {
     }
     uint hintsOff = hintsInfo & 0x7FFFFFFFu;
     uint mipBlocksY = (pc.target_height + 3u) >> 2u;
-    uint bx = uint(clamp(blockX, 0, int(pc.mip_blocks_x) - 1));
-    uint by = uint(clamp(blockY, 0, int(mipBlocksY) - 1));
+    // The border of a tile that repeats has the blocks of the opposite edge, unless the size is not a
+    // multiple of 4: the blocks there are cut elsewhere and have no hint.
+    bool outX = blockX < 0 || blockX >= int(pc.mip_blocks_x);
+    bool outY = blockY < 0 || blockY >= int(mipBlocksY);
+    if ((outX && (gAsset.grid_flags & CYNTC_GRID_WRAP_X) != 0u && (pc.target_width & 3u) != 0u) ||
+        (outY && (gAsset.grid_flags & CYNTC_GRID_WRAP_Y) != 0u && (pc.target_height & 3u) != 0u)) {
+        return 0xFFu;
+    }
+    uint bx = uint(cyntcEdgeIndex(blockX, pc.mip_blocks_x, gAsset.grid_flags, CYNTC_GRID_WRAP_X));
+    uint by = uint(cyntcEdgeIndex(blockY, mipBlocksY, gAsset.grid_flags, CYNTC_GRID_WRAP_Y));
     uint byteIdx = hintsOff + by * pc.mip_blocks_x + bx;
     uint word = gBc7Hints.Load(byteIdx & ~3u);
     return (word >> ((byteIdx & 3u) * 8u)) & 0xFFu;
@@ -122,8 +130,8 @@ struct TileMlpDp4a : ITileMlp {
 };
 
 void evalPixelAllChannels<TMlp : ITileMlp>(int pxSigned, int pySigned, out float outCh[CYNTC_MAX_OUT_DIM]) {
-    int px = clamp(pxSigned, 0, int(pc.target_width) - 1);
-    int py = clamp(pySigned, 0, int(pc.target_height) - 1);
+    int px = cyntcEdgeIndex(pxSigned, pc.target_width, gAsset.grid_flags, CYNTC_GRID_WRAP_X);
+    int py = cyntcEdgeIndex(pySigned, pc.target_height, gAsset.grid_flags, CYNTC_GRID_WRAP_Y);
     float2 uv = float2(
         (float(px) + 0.5) / float(pc.target_width),
         (float(py) + 0.5) / float(pc.target_height));

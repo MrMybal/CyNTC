@@ -353,8 +353,8 @@ public void mainTrainStep(
         for (uint i = 0; i < CYNTC_MAX_HIDDEN_DIM; ++i) {
             pe[i] = 0.0;
         }
-        float fx = u * float(mi.g0_width);
-        float fy = v * float(mi.g0_height);
+        float fx = cyntcPositionalCoord(u, mi.g0_width, pc.grid_flags, CYNTC_GRID_WRAP_X);
+        float fy = cyntcPositionalCoord(v, mi.g0_height, pc.grid_flags, CYNTC_GRID_WRAP_Y);
         float lod_norm = (!isCluster && pc.num_mips > 1u) ? (float(mip) / float(pc.num_mips - 1u)) : 0.0;
         cyntcComputePositionalEncoding(fx, fy, lod_norm, pc.pos_dims, 0u, pe);
 
