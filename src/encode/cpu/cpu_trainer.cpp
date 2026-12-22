@@ -8,8 +8,11 @@
 #include <cynnl/core/types.hpp>
 
 #include <algorithm>
+#include <array>
+#include <atomic>
 #include <cmath>
 #include <numbers>
+#include <span>
 #include <vector>
 
 namespace cyntc::detail {
@@ -99,6 +102,26 @@ struct SampleMeta {
     uint32_t target_base;
 };
 
+// The latents of a large texture are far bigger than the processor caches, so a step goes through them
+// once, block by block: 256 KiB with the gradients and the two Adam moments.
+constexpr uint32_t kLatentBlock = 16384u;
+
+// Threads that add gradients to the latents each own some cells: runs of kOwnerRun floats in turn.
+// A cell always has the same owner, which takes the samples in order: the sums do not depend on the
+// number of threads.
+constexpr uint32_t kOwnerRun = 512u;
+constexpr uint32_t kCorners = 8u; // 4 cells of G0, then 4 of G1
+
+inline std::array<uint32_t, kCorners> cornerBases(const SampleMeta& sm) noexcept {
+    return {sm.b0.base00, sm.b0.base10, sm.b0.base01, sm.b0.base11,
+            sm.b1.base00, sm.b1.base10, sm.b1.base01, sm.b1.base11};
+}
+
+inline std::array<float, kCorners> cornerWeights(const SampleMeta& sm) noexcept {
+    return {sm.b0.w00, sm.b0.w10, sm.b0.w01, sm.b0.w11,
+            sm.b1.w00, sm.b1.w10, sm.b1.w01, sm.b1.w11};
+}
+
 } // namespace
 
 TrainedParams trainOnCpu(const PreparedTrainingData& prep) {
@@ -120,9 +143,14 @@ TrainedParams trainOnCpu(const PreparedTrainingData& prep) {
     opt_cfg.lossScale = 1.0f;
     opt_cfg.dynamicLossScale = false;
 
-    cynnl::OptimizerState lat_opt_state{};
+    // One Adam state per block of latents (all of them take the same steps).
+    const uint32_t num_latent_blocks =
+        prep.total_latent_floats / kLatentBlock + ((prep.total_latent_floats % kLatentBlock != 0u) ? 1u : 0u);
+    std::vector<cynnl::OptimizerState> lat_opt_states(num_latent_blocks);
+    for (uint32_t b = 0; b < num_latent_blocks; ++b) {
+        lat_opt_states[b].init(std::min(kLatentBlock, prep.total_latent_floats - b * kLatentBlock), opt_cfg);
+    }
     cynnl::OptimizerState mlp_opt_state{};
-    lat_opt_state.init(prep.total_latent_floats, opt_cfg);
     mlp_opt_state.init(prep.total_mlp_floats, opt_cfg);
 
     // CyNNL CpuMlp: every CyNTC profile (hidden width 32 / 48 / 64, uniform hidden layers) is
@@ -163,10 +191,15 @@ TrainedParams trainOnCpu(const PreparedTrainingData& prep) {
     const uint32_t qat_start = static_cast<uint32_t>(static_cast<float>(num_steps) * prep.config.qat_start_fraction);
 
     std::vector<float> mlp_grad_sum(prep.total_mlp_floats, 0.0f);
-    std::vector<float> lat_grad_sum(prep.total_latent_floats, 0.0f);
+    std::vector<float> lat_grad_sum(prep.total_latent_floats, 0.0f); // all zero between two steps
 
     // Buffers for CyNNL batched MLP training
     std::vector<SampleMeta> batch_meta(batch_size);
+    std::vector<uint8_t> batch_owners(static_cast<size_t>(batch_size) * kCorners);
+    const uint32_t num_owners = std::clamp(batch_size / 128u, 1u, std::min(cynnl::threadCount(), 256u));
+    const auto cornerChannels = [&](uint32_t corner) {
+        return (corner < kCorners / 2u) ? prep.config.grid0_channels : prep.config.grid1_channels;
+    };
     std::vector<float> batch_inputs(static_cast<size_t>(batch_size) * in_dim, 0.0f);
     std::vector<float> batch_outputs(static_cast<size_t>(batch_size) * out_dim, 0.0f);
     std::vector<float> batch_d_outputs(static_cast<size_t>(batch_size) * out_dim, 0.0f);
@@ -176,6 +209,7 @@ TrainedParams trainOnCpu(const PreparedTrainingData& prep) {
     for (uint32_t step = 0; step < num_steps; ++step) {
         const bool qat = (step >= qat_start);
         const float inv_norm = 1.0f / static_cast<float>(batch_size * prep.num_channels);
+        std::atomic<bool> latents_usable{true};
 
         {
             // 1. Sample latent grids + positional encoding in parallel (CyNNL parallelFor)
@@ -204,6 +238,11 @@ TrainedParams trainOnCpu(const PreparedTrainingData& prep) {
                     const auto b0 = computeBilerp(mi.g0_float_offset, mi.g0_width, mi.g0_height, prep.config.grid0_channels, u, v);
                     const auto b1 = computeBilerp(mi.g1_float_offset, mi.g1_width, mi.g1_height, prep.config.grid1_channels, u, v);
                     batch_meta[idx] = {b0, b1, mi.target_float_offset + (py * mi.width + px) * prep.num_channels};
+                    const auto bases = cornerBases(batch_meta[idx]);
+                    for (uint32_t k = 0; k < kCorners; ++k) {
+                        batch_owners[static_cast<size_t>(idx) * kCorners + k] =
+                            static_cast<uint8_t>((bases[k] / kOwnerRun) % num_owners);
+                    }
 
                     float* dst = batch_inputs.data() + static_cast<size_t>(idx) * in_dim;
                     auto sampleGrid = [&](const BilerpInfo& bi, uint32_t ch, uint32_t dst_off) {
@@ -242,21 +281,29 @@ TrainedParams trainOnCpu(const PreparedTrainingData& prep) {
             qcfg.quantizeHiddenActivations = qat;
             cynnl_mlp.forwardTrain(batch_inputs, out.mlp_params, batch_outputs, mlp_cache, batch_size, 0u, qcfg);
 
-            // 3. Weighted MSE loss & output gradients
-            double step_loss = 0.0;
-            std::fill(batch_d_outputs.begin(), batch_d_outputs.end(), 0.0f);
-            for (uint32_t idx = 0; idx < batch_size; ++idx) {
-                const uint32_t t_base = batch_meta[idx].target_base;
-                const float* pred = batch_outputs.data() + static_cast<size_t>(idx) * out_dim;
-                float* dout = batch_d_outputs.data() + static_cast<size_t>(idx) * out_dim;
-                for (uint32_t c = 0; c < prep.num_channels; ++c) {
-                    const float diff = pred[c] - prep.target_pixels[t_base + c];
-                    const float cw = prep.channel_weights[c];
-                    step_loss += static_cast<double>(diff * diff * cw * inv_norm);
-                    dout[c] = 2.0f * diff * cw * inv_norm;
+            // 3. Output gradients of the weighted MSE loss
+            const auto sampleDiff = [&](uint32_t idx, uint32_t c) {
+                return batch_outputs[static_cast<size_t>(idx) * out_dim + c] -
+                       prep.target_pixels[batch_meta[idx].target_base + c];
+            };
+            cynnl::parallelFor(batch_size, [&](uint32_t begin, uint32_t end, uint32_t) {
+                for (uint32_t idx = begin; idx < end; ++idx) {
+                    float* dout = batch_d_outputs.data() + static_cast<size_t>(idx) * out_dim;
+                    for (uint32_t c = 0; c < prep.num_channels; ++c) {
+                        dout[c] = 2.0f * sampleDiff(idx, c) * prep.channel_weights[c] * inv_norm;
+                    }
                 }
+            }, 256u);
+            if (step + 1u == num_steps) { // the loss itself is only reported
+                double step_loss = 0.0;
+                for (uint32_t idx = 0; idx < batch_size; ++idx) {
+                    for (uint32_t c = 0; c < prep.num_channels; ++c) {
+                        const float diff = sampleDiff(idx, c);
+                        step_loss += static_cast<double>(diff * diff * prep.channel_weights[c] * inv_norm);
+                    }
+                }
+                out.final_loss = step_loss;
             }
-            out.final_loss = step_loss;
 
             // 4. Backward MLP via CyNNL CpuMlp
             std::fill(mlp_grad_sum.begin(), mlp_grad_sum.end(), 0.0f);
@@ -264,30 +311,36 @@ TrainedParams trainOnCpu(const PreparedTrainingData& prep) {
                 batch_inputs, out.mlp_params, mlp_cache,
                 batch_d_outputs, mlp_grad_sum, batch_d_inputs, 0u, qcfg);
 
-            // 5. Scatter gradients back into latent grids G0 & G1
-            std::fill(lat_grad_sum.begin(), lat_grad_sum.end(), 0.0f);
-            for (uint32_t idx = 0; idx < batch_size; ++idx) {
-                const auto& sm = batch_meta[idx];
-                const float* din = batch_d_inputs.data() + static_cast<size_t>(idx) * in_dim;
-                auto scatterGrid = [&](const BilerpInfo& bi, uint32_t ch, uint32_t src_off) {
-                    for (uint32_t c = 0; c < ch; ++c) {
-                        const float g = din[src_off + c];
-                        float g00 = g * bi.w00, g10 = g * bi.w10, g01 = g * bi.w01, g11 = g * bi.w11;
-                        if (qat) {
-                            g00 = fakeQuantSteGrad(out.latent_params[bi.base00 + c], kLatentQScale, g00);
-                            g10 = fakeQuantSteGrad(out.latent_params[bi.base10 + c], kLatentQScale, g10);
-                            g01 = fakeQuantSteGrad(out.latent_params[bi.base01 + c], kLatentQScale, g01);
-                            g11 = fakeQuantSteGrad(out.latent_params[bi.base11 + c], kLatentQScale, g11);
+            // 5. Scatter gradients back into latent grids G0 & G1, then check the cells that received some
+            cynnl::parallelForWorkers(num_owners, num_owners, [&](uint32_t begin, uint32_t end, uint32_t) {
+                for (uint32_t owner = begin; owner < end; ++owner) {
+                    // fn(cell, sample, corner) for every corner of the batch in a cell of this owner
+                    const auto forEachCorner = [&](const auto& fn) {
+                        for (uint32_t idx = 0; idx < batch_size; ++idx) {
+                            const uint8_t* owners = batch_owners.data() + static_cast<size_t>(idx) * kCorners;
+                            for (uint32_t k = 0; k < kCorners; ++k) {
+                                if (owners[k] == owner) fn(cornerBases(batch_meta[idx])[k], idx, k);
+                            }
                         }
-                        lat_grad_sum[bi.base00 + c] += g00;
-                        lat_grad_sum[bi.base10 + c] += g10;
-                        lat_grad_sum[bi.base01 + c] += g01;
-                        lat_grad_sum[bi.base11 + c] += g11;
-                    }
-                };
-                scatterGrid(sm.b0, prep.config.grid0_channels, 0u);
-                scatterGrid(sm.b1, prep.config.grid1_channels, prep.config.grid0_channels);
-            }
+                    };
+                    forEachCorner([&](uint32_t base, uint32_t idx, uint32_t k) {
+                        const float weight = cornerWeights(batch_meta[idx])[k];
+                        const float* din = batch_d_inputs.data() + static_cast<size_t>(idx) * in_dim +
+                                           ((k < kCorners / 2u) ? 0u : prep.config.grid0_channels);
+                        for (uint32_t c = 0; c < cornerChannels(k); ++c) {
+                            float g = din[c] * weight;
+                            if (qat) g = fakeQuantSteGrad(out.latent_params[base + c], kLatentQScale, g);
+                            lat_grad_sum[base + c] += g;
+                        }
+                    });
+                    forEachCorner([&](uint32_t base, uint32_t, uint32_t k) {
+                        const std::span<const float> cell(lat_grad_sum.data() + base, cornerChannels(k));
+                        if (!cynnl::gradientsUsable(cell, opt_cfg.lossScale)) {
+                            latents_usable.store(false, std::memory_order_relaxed);
+                        }
+                    });
+                }
+            });
         }
 
         // Cosine learning rate decay + CyNNL Adam optimizer step
@@ -296,10 +349,21 @@ TrainedParams trainOnCpu(const PreparedTrainingData& prep) {
         const float lr_lat = prep.config.lr_latent * cos_mult;
         const float lr_mlp = prep.config.lr_mlp * cos_mult;
 
-        cynnl::stepOptimizer(out.latent_params, lat_grad_sum, lat_opt_state, opt_cfg, lr_lat);
-        for (float& p : out.latent_params) {
-            p = std::clamp(p, -1.0f, 1.0f);
-        }
+        // Latents: the rule of cynnl::stepOptimizer (one unusable gradient and none of them moves), but
+        // everything a block needs is done while it is in the cache.
+        cynnl::parallelFor(num_latent_blocks, [&](uint32_t begin, uint32_t end, uint32_t) {
+            for (uint32_t b = begin; b < end; ++b) {
+                const size_t first = static_cast<size_t>(b) * kLatentBlock;
+                const size_t count = lat_opt_states[b].m.size();
+                const std::span<float> latents(out.latent_params.data() + first, count);
+                const std::span<float> grads(lat_grad_sum.data() + first, count);
+                if (latents_usable.load(std::memory_order_relaxed)) {
+                    cynnl::applyOptimizerStep(latents, grads, lat_opt_states[b], opt_cfg, lr_lat, opt_cfg.lossScale);
+                }
+                for (float& p : latents) p = std::clamp(p, -1.0f, 1.0f);
+                std::fill(grads.begin(), grads.end(), 0.0f);
+            }
+        }, 1u);
         cynnl::stepOptimizer(out.mlp_params, mlp_grad_sum, mlp_opt_state, opt_cfg, lr_mlp);
     }
 

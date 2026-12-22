@@ -78,6 +78,28 @@ TEST_CASE("CPU encoder converges on 4-channel RGBA texture with INT8 QAT") {
     CHECK(fp16_parity.psnr_db > 50.0);
 }
 
+TEST_CASE("CPU encoder gives the same bytes whatever the number of threads") {
+    // Below 1024 samples CyNNL sums the network gradients in one chunk: whatever changes with the
+    // threads comes from the trainer. The small mips put many samples of a batch in the same cells.
+    std::vector<uint8_t> reference;
+    for (const uint32_t threads : {1u, 2u, 5u, 16u}) {
+        cyntc::EncodeConfig cfg{};
+        cfg.backend = cyntc::EncodeBackend::Cpu;
+        cfg.num_steps = 60; // the quantized phase is in it
+        cfg.batch_size = 1000;
+        cfg.max_mips = 0;
+        cfg.cpu_threads = threads;
+        cfg.textures = {{"t", {}, 4, cyntc::ColorSpace::Linear}};
+        cyntc::CntcAsset asset{};
+        REQUIRE(cyntc::encodeTextures(cfg, {makeSyntheticRgba(150, 90)}, asset).ok);
+        std::vector<uint8_t> bytes;
+        REQUIRE(cyntc::serializeAsset(asset, bytes));
+        if (reference.empty()) reference = bytes;
+        CAPTURE(threads);
+        CHECK(bytes == reference);
+    }
+}
+
 TEST_CASE("CPU encoder handles 8-channel multi-texture PBR material pack with mipmaps") {
     const auto albedo = makeSyntheticRgba(64, 64);
     const auto norm_orm = makeSyntheticNormalOrm(64, 64);
