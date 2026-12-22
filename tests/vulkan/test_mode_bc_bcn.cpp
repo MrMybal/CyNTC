@@ -428,7 +428,7 @@ TEST_CASE("Mode C Fused 1-pass HDR -> BC6H_UFLOAT + HW Sample verification") {
     cfg.max_mips = 1;
     cfg.num_steps = 400;
     cfg.batch_size = 4096;
-    cfg.textures = {{"skybox_hdr", {}, 3, cyntc::ColorSpace::HDR_Log, cyntc::DesktopFormat::BC6H, cyntc::ArmFormat::ASTC_4x4}};
+    cfg.textures = {{"skybox_hdr", {}, 3, cyntc::ColorSpace::HDR_Log, cyntc::DesktopFormat::BC6H, cyntc::ArmFormat::None}};
 
     cyntc::CntcAsset asset{};
     const auto rep = cyntc::encodeTextures(cfg, {hdr}, asset);
@@ -474,9 +474,72 @@ TEST_CASE("Mode C Fused 1-pass HDR -> BC6H_UFLOAT + HW Sample verification") {
     const auto qm = cyntc::computeQualityMetrics(ref_log.data(), hw_log.data(), W, H, 3, 3.5);
     std::cout << "  BC6H HDR   | Log-PSNR=" << qm.psnr_db << " dB | SSIM=" << qm.ssim << "\n";
     CHECK(qm.psnr_db > 28.0);
+    ctx.runtime.destroyCompressedImage(img);
+
+    // The other formats keep [0, 1]: refused in Mode C, in Mode B and in the page cache, not clamped in silence.
+    const float brightest = *std::max_element(hdr.pixels.begin(), hdr.pixels.end());
+    REQUIRE(brightest > 4.0f);
+    const auto refused = [&](const cyntc::runtime::GpuAsset& a, cyntc::DesktopFormat desktop, cyntc::ArmFormat arm) {
+        CAPTURE(std::string(cyntc::toString(desktop)));
+        CAPTURE(std::string(cyntc::toString(arm)));
+        std::string e;
+        cyntc::runtime::FullDecompressOptions full{};
+        full.format_override = desktop;
+        full.arm_format_override = arm;
+        cyntc::runtime::GpuCompressedImage lossy{};
+        const bool done = decomp.decompressFullTextureToImage(a, full, ctx.async_compute_queue, ctx.async_command_pool,
+                                                              lossy, nullptr, &e);
+        if (done && arm == cyntc::ArmFormat::None) {
+            const auto got = sampleCompressedImageOnGpu(ctx, lossy.view, sampler, W, H);
+            float most = 0.0f;
+            for (size_t p = 0; p < static_cast<size_t>(W) * H; ++p) most = std::max(most, got[p * 4]);
+            MESSAGE("not refused: the largest red value is " << most << " in this format, " << brightest << " in the texture");
+        }
+        CHECK_FALSE(done);
+        CHECK(e.find("BC6H") != std::string::npos);
+        if (done) ctx.runtime.destroyCompressedImage(lossy);
+
+        cyntc::runtime::TileDecompressParams tile{};
+        tile.tile_blocks_x = tile.tile_blocks_y = 4;
+        tile.format_override = desktop;
+        tile.arm_format_override = arm;
+        std::vector<uint8_t> blocks;
+        e.clear();
+        CHECK_FALSE(decomp.decompressMipToBlockBuffer(a, tile, ctx.async_compute_queue, ctx.async_command_pool, blocks,
+                                                      nullptr, &e));
+        CHECK(e.find("BC6H") != std::string::npos);
+    };
+    for (const auto f : {cyntc::DesktopFormat::BC1, cyntc::DesktopFormat::BC3, cyntc::DesktopFormat::BC4,
+                         cyntc::DesktopFormat::BC5, cyntc::DesktopFormat::BC7}) {
+        refused(gpu_asset, f, cyntc::ArmFormat::None);
+    }
+    refused(gpu_asset, cyntc::DesktopFormat::None, cyntc::ArmFormat::ASTC_4x4);
+    refused(gpu_asset, cyntc::DesktopFormat::None, cyntc::ArmFormat::ASTC_6x6);
+    CHECK(cyntc::runtime::toVkFormat(cyntc::DesktopFormat::BC6H, cyntc::ColorSpace::HDR_Log) == VK_FORMAT_BC6H_UFLOAT_BLOCK);
+    CHECK(cyntc::runtime::toVkFormat(cyntc::DesktopFormat::BC7, cyntc::ColorSpace::HDR_Log) == VK_FORMAT_UNDEFINED);
+    CHECK(cyntc::runtime::toVkFormat(cyntc::ArmFormat::ASTC_4x4, cyntc::ColorSpace::HDR_Log) == VK_FORMAT_UNDEFINED);
+    cyntc::runtime::SvtCacheCreateInfo cache_info{};
+    cache_info.slots_x = cache_info.slots_y = 1;
+    cache_info.color_space = cyntc::ColorSpace::HDR_Log; // with the default format, BC7
+    cyntc::runtime::SvtPageCache cache;
+    std::string cache_error;
+    CHECK_FALSE(cache.init(ctx.runtime, cache_info, &cache_error));
+    CHECK(cache_error.find("BC6H") != std::string::npos);
+
+    // A file made before the encoder refused it names BC7: it still loads, Mode C says why it stops, and the
+    // caller can ask for BC6H.
+    auto old = asset;
+    old.textures[0].desktop_format = static_cast<uint8_t>(cyntc::DesktopFormat::BC7);
+    old.textures[0].arm_format = static_cast<uint8_t>(cyntc::ArmFormat::ASTC_4x4);
+    cyntc::runtime::GpuAsset gpu_old{};
+    REQUIRE_MESSAGE(ctx.runtime.uploadAsset(old, ctx.compute_queue, ctx.command_pool, gpu_old, true, &err), err);
+    refused(gpu_old, cyntc::DesktopFormat::None, cyntc::ArmFormat::None);
+    REQUIRE_MESSAGE(decomp.decompressFullTextureToImage(
+        gpu_old, opts, ctx.async_compute_queue, ctx.async_command_pool, img, nullptr, &err), err);
+    ctx.runtime.destroyCompressedImage(img);
+    ctx.runtime.destroyAsset(gpu_old);
 
     vkDestroySampler(ctx.device, sampler, nullptr);
-    ctx.runtime.destroyCompressedImage(img);
     decomp.shutdown();
     ctx.runtime.destroyAsset(gpu_asset);
 }

@@ -288,6 +288,39 @@ TEST_CASE("Mips of odd sizes cover the whole image and do not shift") {
     for (const float v : cyntc::downsampleMip(grey, ColorSpace::Linear).pixels) REQUIRE(v == doctest::Approx(0.3f).epsilon(1e-6));
 }
 
+TEST_CASE("HDR_Log textures are refused with a block format that keeps [0, 1] only") {
+    using namespace cyntc;
+    const FloatImage hdr{8, 8, 3, std::vector<float>(8 * 8 * 3, 5.0f)};
+    EncodeConfig cfg{};
+    cfg.backend = EncodeBackend::Cpu;
+    cfg.num_steps = 1;
+    cfg.batch_size = 64;
+    const auto encode = [&](ColorSpace cs, DesktopFormat desktop, ArmFormat arm) {
+        cfg.textures = {{"sky", {}, 3, cs, desktop, arm}};
+        CntcAsset asset{};
+        return encodeTextures(cfg, {hdr}, asset);
+    };
+    // What a configuration gives when it only says HDR_Log.
+    CHECK_FALSE(encode(ColorSpace::HDR_Log, InputTextureSpec{}.desktop_format, InputTextureSpec{}.arm_format).ok);
+    for (const auto f : {DesktopFormat::BC1, DesktopFormat::BC3, DesktopFormat::BC4, DesktopFormat::BC5, DesktopFormat::BC7}) {
+        const auto rep = encode(ColorSpace::HDR_Log, f, ArmFormat::None);
+        CAPTURE(std::string(toString(f)));
+        CHECK_FALSE(rep.ok);
+        // The message names the texture and the format, and says what to use.
+        CHECK(rep.error.find("sky") != std::string::npos);
+        CHECK(rep.error.find(std::string(toString(f))) != std::string::npos);
+        CHECK(rep.error.find("BC6H") != std::string::npos);
+    }
+    for (const auto f : {ArmFormat::ASTC_4x4, ArmFormat::ASTC_6x6}) {
+        const auto rep = encode(ColorSpace::HDR_Log, DesktopFormat::BC6H, f);
+        CHECK_FALSE(rep.ok);
+        CHECK(rep.error.find(std::string(toString(f))) != std::string::npos);
+    }
+    CHECK(encode(ColorSpace::HDR_Log, DesktopFormat::BC6H, ArmFormat::None).ok);
+    CHECK(encode(ColorSpace::HDR_Log, DesktopFormat::None, ArmFormat::None).ok); // direct sampling only (Mode A)
+    CHECK(encode(ColorSpace::Linear, DesktopFormat::BC7, ArmFormat::ASTC_4x4).ok);
+}
+
 TEST_CASE("HDR_Log textures train in log space and every decode path returns linear HDR") {
     const uint32_t w = 64, h = 64;
     cyntc::FloatImage hdr{w, h, 3, std::vector<float>(static_cast<size_t>(w) * h * 3)};
@@ -305,7 +338,7 @@ TEST_CASE("HDR_Log textures train in log space and every decode path returns lin
     cfg.max_mips = 3;
     cfg.num_steps = 300;
     cfg.batch_size = 1024;
-    cfg.textures = {{"sky", {}, 3, cyntc::ColorSpace::HDR_Log, cyntc::DesktopFormat::BC6H, cyntc::ArmFormat::ASTC_4x4}};
+    cfg.textures = {{"sky", {}, 3, cyntc::ColorSpace::HDR_Log, cyntc::DesktopFormat::BC6H, cyntc::ArmFormat::None}};
 
     cyntc::CntcAsset asset{};
     const auto rep = cyntc::encodeTextures(cfg, {hdr}, asset);

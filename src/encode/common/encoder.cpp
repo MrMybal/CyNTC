@@ -248,6 +248,13 @@ bool validateEncodeConfig(const EncodeConfig& cfg, std::string& err) {
             static_cast<uint8_t>(t.arm_format) > static_cast<uint8_t>(ArmFormat::ASTC_6x6)) {
             return fail(err, "Texture spec '" + t.name + "' has an unknown color space or block format");
         }
+        const bool desktop_clamps = t.desktop_format != DesktopFormat::None && !keepsHdr(t.desktop_format);
+        const bool arm_clamps = t.arm_format != ArmFormat::None && !keepsHdr(t.arm_format);
+        if (t.color_space == ColorSpace::HDR_Log && (desktop_clamps || arm_clamps)) {
+            return fail(err, "Texture spec '" + t.name + "' is HDR_Log, but " +
+                             std::string(desktop_clamps ? toString(t.desktop_format) : toString(t.arm_format)) +
+                             " keeps values in [0, 1] only: set desktop_format to BC6H and arm_format to None");
+        }
         if (!std::isfinite(t.loss_weight) || t.loss_weight < 0.0f) {
             return fail(err, "Texture spec '" + t.name + "' has an invalid loss_weight");
         }

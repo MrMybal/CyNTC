@@ -71,6 +71,14 @@ bool validateOutputs(const GpuAsset& asset, const std::vector<TileOutputTarget>&
         if (tileOutputBlockBytes(asset, ot) == 0u) {
             return fail(err, "Output " + std::to_string(i) + ": unsupported / invalid target format");
         }
+        const auto& tex = asset.textures[ot.texture_index];
+        const bool astc = (ot.arm_format_override != ArmFormat::None);
+        if (static_cast<ColorSpace>(tex.color_space) == ColorSpace::HDR_Log &&
+            !(astc ? keepsHdr(ot.arm_format_override) : keepsHdr(resolveDesktopFormat(asset, ot)))) {
+            return fail(err, "Output " + std::to_string(i) + ": the texture is HDR_Log, but " +
+                             std::string(astc ? toString(ot.arm_format_override) : toString(resolveDesktopFormat(asset, ot))) +
+                             " keeps values in [0, 1] only (format_override = DesktopFormat::BC6H keeps them all)");
+        }
         if (ot.dst_block_offset_x > 0xFFFFu || ot.dst_block_offset_y > 0xFFFFu) {
             return fail(err, "Output " + std::to_string(i) + ": dst block offset exceeds 65535");
         }

@@ -152,6 +152,7 @@ inline constexpr uint32_t kInlineFlagCoopVecReady = 1u;   // CYNTC_INLINE_FLAG_C
 inline constexpr uint32_t kInlineFlagCoopVecOptimal = 2u; // CYNTC_INLINE_FLAG_COOPVEC_OPTIMAL
 
 // Format helpers
+// VK_FORMAT_UNDEFINED for HDR_Log with a format that keeps [0, 1] only (all but BC6H).
 VkFormat toVkFormat(DesktopFormat fmt, ColorSpace cs = ColorSpace::Linear) noexcept;
 VkFormat toVkFormat(ArmFormat fmt, ColorSpace cs = ColorSpace::Linear) noexcept;
 uint32_t blockByteSize(DesktopFormat fmt) noexcept;

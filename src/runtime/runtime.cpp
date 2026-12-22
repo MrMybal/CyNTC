@@ -319,6 +319,7 @@ bool validateHints(const CntcAsset& a, const Bc7HintsTable& t, std::string* err)
 } // namespace
 
 VkFormat toVkFormat(DesktopFormat fmt, ColorSpace cs) noexcept {
+    if (cs == ColorSpace::HDR_Log && !keepsHdr(fmt)) return VK_FORMAT_UNDEFINED;
     const bool srgb = (cs == ColorSpace::SRGB);
     switch (fmt) {
         case DesktopFormat::BC1:  return srgb ? VK_FORMAT_BC1_RGB_SRGB_BLOCK : VK_FORMAT_BC1_RGB_UNORM_BLOCK;
@@ -333,6 +334,7 @@ VkFormat toVkFormat(DesktopFormat fmt, ColorSpace cs) noexcept {
 }
 
 VkFormat toVkFormat(ArmFormat fmt, ColorSpace cs) noexcept {
+    if (cs == ColorSpace::HDR_Log && !keepsHdr(fmt)) return VK_FORMAT_UNDEFINED;
     const bool srgb = (cs == ColorSpace::SRGB);
     switch (fmt) {
         case ArmFormat::ASTC_4x4: return srgb ? VK_FORMAT_ASTC_4x4_SRGB_BLOCK : VK_FORMAT_ASTC_4x4_UNORM_BLOCK;

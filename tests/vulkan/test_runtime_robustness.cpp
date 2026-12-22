@@ -273,7 +273,7 @@ TEST_CASE("Mode A HDR_Log textures are converted back to linear HDR (logToHdr)")
     cfg.max_mips = 1;
     cfg.num_steps = 400;
     cfg.batch_size = 4096;
-    cfg.textures = {{"sky", {}, 3, cyntc::ColorSpace::HDR_Log, cyntc::DesktopFormat::BC6H, cyntc::ArmFormat::ASTC_4x4}};
+    cfg.textures = {{"sky", {}, 3, cyntc::ColorSpace::HDR_Log, cyntc::DesktopFormat::BC6H, cyntc::ArmFormat::None}};
     cyntc::CntcAsset asset{};
     const auto rep = cyntc::encodeTextures(cfg, {hdr}, asset);
     REQUIRE_MESSAGE(rep.ok, rep.error);

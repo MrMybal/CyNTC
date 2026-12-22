@@ -66,7 +66,9 @@ bool SvtPageCache::init(const VulkanRuntime& runtime, const SvtCacheCreateInfo& 
     const uint32_t blk_bytes = blockByteSize(info.format);
     if (vk_fmt == VK_FORMAT_UNDEFINED || blk_bytes == 0) {
         shutdown();
-        return fail(out_error, "Unsupported BCn format for SVT cache");
+        return fail(out_error, (info.color_space == ColorSpace::HDR_Log && blk_bytes != 0)
+            ? "SVT cache for HDR_Log textures: the format must be BC6H, the others keep values in [0, 1] only"
+            : "Unsupported BCn format for SVT cache");
     }
     // Scratch regions: [0, max_in_flight) for streamTileAsync, then frames_in_flight x
     // max_tiles_per_frame for recordStreamTile.

@@ -230,6 +230,11 @@ uint32_t computeCrc32(const void* data, size_t size, uint32_t seed = 0) noexcept
 uint16_t floatToHalf(float value) noexcept;
 float    halfToFloat(uint16_t h) noexcept;
 
+// An HDR_Log texture decodes to linear values above 1. BC6H stores them; the other block formats encoded here
+// keep [0, 1] and would lose the rest, so the encoder and Modes B/C refuse them for such a texture.
+constexpr bool keepsHdr(DesktopFormat fmt) noexcept { return fmt == DesktopFormat::BC6H; }
+constexpr bool keepsHdr(ArmFormat) noexcept { return false; } // ASTC blocks are written in the LDR profile
+
 std::string_view toString(ColorSpace cs) noexcept;
 std::string_view toString(DesktopFormat fmt) noexcept;
 std::string_view toString(ArmFormat fmt) noexcept;
