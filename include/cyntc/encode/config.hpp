@@ -34,7 +34,7 @@ struct InputTextureSpec {
     float loss_weight = 1.0f;
     // Channels of the file at file_path to keep, channel_count letters among r, g, b, a ("rg", "b", "ga"...).
     // Empty: the first ones. Not used for pixels passed in memory.
-    std::string swizzle;
+    std::string swizzle{};
 };
 
 struct EncodeConfig {
