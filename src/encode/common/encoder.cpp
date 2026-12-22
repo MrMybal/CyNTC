@@ -629,7 +629,7 @@ EncodeReport encodeFromFiles(
     for (const auto& spec : config.textures) {
         FloatImage img{};
         std::string err;
-        if (!loadImageFile(spec.file_path, spec.channel_count, img, err)) {
+        if (!loadImageFile(spec.file_path, spec.channel_count, spec.swizzle, img, err)) {
             report.error = err;
             return report;
         }

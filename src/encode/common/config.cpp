@@ -1,6 +1,7 @@
 #include <cyntc/encode/config.hpp>
 
 #include <cyntc/core/container.hpp>
+#include <cyntc/encode/image_io.hpp>
 
 // Third-party header: compiled without CyNTC's (or the host's) warnings.
 #if defined(__clang__)
@@ -211,6 +212,10 @@ bool loadEncodeConfigJson(const std::filesystem::path& path, EncodeConfig& out_c
                 InputTextureSpec spec{};
                 if (tj.contains("name")) spec.name = tj["name"].get<std::string>();
                 if (tj.contains("path")) spec.file_path = pathFromUtf8(tj["path"].get<std::string>());
+                if (tj.contains("swizzle")) {
+                    spec.swizzle = tj["swizzle"].get<std::string>();
+                    spec.channel_count = static_cast<uint32_t>(std::min<size_t>(spec.swizzle.size(), 5u));
+                }
                 if (tj.contains("channels")) spec.channel_count = requireUint(tj, "channels");
                 if (tj.contains("color_space")) spec.color_space = requireEnum(tj, "color_space", parseColorSpace);
                 if (tj.contains("desktop_format")) spec.desktop_format = requireEnum(tj, "desktop_format", parseDesktopFormat);
@@ -218,6 +223,9 @@ bool loadEncodeConfigJson(const std::filesystem::path& path, EncodeConfig& out_c
                 if (tj.contains("loss_weight")) spec.loss_weight = requireFloat(tj, "loss_weight");
                 if (spec.channel_count == 0 || spec.channel_count > 4) {
                     throw std::invalid_argument("texture \"channels\" must be in [1..4]");
+                }
+                if (tj.contains("swizzle") && !isValidSwizzle(spec.swizzle, spec.channel_count)) {
+                    throw std::invalid_argument("texture \"swizzle\" must hold one letter among r, g, b, a per channel");
                 }
                 out_cfg.textures.push_back(std::move(spec));
             }

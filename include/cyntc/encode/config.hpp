@@ -27,11 +27,14 @@ enum class QualityPreset : uint8_t {
 struct InputTextureSpec {
     std::string name = "texture0";
     std::filesystem::path file_path; // Optional if passing raw float pixels in memory
-    uint32_t channel_count = 4;      // 1..4 channels extracted from source image
+    uint32_t channel_count = 4;      // 1..4 channels extracted from source image: its first ones, or `swizzle`
     ColorSpace color_space = ColorSpace::SRGB;
     DesktopFormat desktop_format = DesktopFormat::BC7;
     ArmFormat arm_format = ArmFormat::ASTC_4x4;
     float loss_weight = 1.0f;
+    // Channels of the file at file_path to keep, channel_count letters among r, g, b, a ("rg", "b", "ga"...).
+    // Empty: the first ones. Not used for pixels passed in memory.
+    std::string swizzle;
 };
 
 struct EncodeConfig {

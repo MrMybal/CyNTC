@@ -4,11 +4,13 @@
 #include <cyntc/core/format.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <new>
+#include <string_view>
 #include <system_error>
 
 // Third-party declarations only (the implementations are in image_codecs.cpp).
@@ -44,6 +46,58 @@ bool hasExtension(const std::filesystem::path& path, const char* ext) {
     return e == ext;
 }
 
+// Which channel of the file each output channel takes: 0..3 = R, G, B, A.
+struct ChannelPick {
+    uint32_t count = 0;
+    std::array<uint8_t, 4> source{};
+    bool explicit_choice = false; // a swizzle was given
+};
+
+bool makeChannelPick(uint32_t desired_channels, std::string_view swizzle, ChannelPick& out, std::string& out_error) {
+    out.count = std::clamp(desired_channels, 1u, 4u);
+    out.source = {0, 1, 2, 3};
+    out.explicit_choice = !swizzle.empty();
+    if (swizzle.empty()) return true;
+    if (!isValidSwizzle(swizzle, out.count)) {
+        out_error = "Swizzle '" + std::string(swizzle) + "' must name " + std::to_string(out.count) +
+                    " channel(s) among r, g, b, a";
+        return false;
+    }
+    for (uint32_t c = 0; c < out.count; ++c) {
+        out.source[c] = static_cast<uint8_t>(std::string_view("rgba").find(swizzle[c]));
+    }
+    return true;
+}
+
+// Copies the chosen channels of a decoded image with file_channels interleaved channels (grey,
+// grey + alpha, RGB or RGBA), as they are in the file: never a luminance.
+template <typename T>
+void storeChannels(const T* src, uint32_t w, uint32_t h, uint32_t file_channels, const ChannelPick& pick, float scale,
+                   FloatImage& out) {
+    const bool grey = file_channels <= 2u;
+    const bool has_alpha = (file_channels == 2u || file_channels == 4u);
+    constexpr int kOpaque = -1;
+    std::array<int, 4> from{};
+    for (uint32_t c = 0; c < pick.count; ++c) {
+        uint32_t s = pick.source[c];
+        // Without a swizzle, two channels of a grey file are grey and alpha.
+        if (!pick.explicit_choice && grey && pick.count == 2u && c == 1u) s = 3u;
+        if (s == 3u) from[c] = has_alpha ? static_cast<int>(file_channels) - 1 : kOpaque;
+        else from[c] = grey ? 0 : static_cast<int>(s);
+    }
+    out.width = w;
+    out.height = h;
+    out.channels = pick.count;
+    const size_t texels = static_cast<size_t>(w) * h;
+    out.pixels.resize(texels * pick.count);
+    for (size_t i = 0; i < texels; ++i) {
+        for (uint32_t c = 0; c < pick.count; ++c) {
+            out.pixels[i * pick.count + c] =
+                (from[c] == kOpaque) ? 1.0f : static_cast<float>(src[i * file_channels + static_cast<size_t>(from[c])]) * scale;
+        }
+    }
+}
+
 bool checkDecodedSize(int w, int h, std::string& out_error) {
     if (w <= 0 || h <= 0 || static_cast<uint32_t>(w) > kMaxTextureDim || static_cast<uint32_t>(h) > kMaxTextureDim) {
         out_error = "Image dimensions out of range [1..65536]";
@@ -54,11 +108,29 @@ bool checkDecodedSize(int w, int h, std::string& out_error) {
 
 } // namespace
 
+bool isValidSwizzle(std::string_view swizzle, uint32_t channel_count) noexcept {
+    return swizzle.size() == channel_count && channel_count >= 1u && channel_count <= 4u &&
+           swizzle.find_first_not_of("rgba") == std::string_view::npos;
+}
+
 bool loadImageFile(
     const std::filesystem::path& path,
     uint32_t desired_channels,
     FloatImage& out_img,
     std::string& out_error) {
+    return loadImageFile(path, desired_channels, {}, out_img, out_error);
+}
+
+bool loadImageFile(
+    const std::filesystem::path& path,
+    uint32_t desired_channels,
+    std::string_view swizzle,
+    FloatImage& out_img,
+    std::string& out_error) {
+    ChannelPick pick{};
+    if (!makeChannelPick(desired_channels, swizzle, pick, out_error)) {
+        return false;
+    }
     std::error_code ec;
     if (!std::filesystem::exists(path, ec)) {
         out_error = "Image file not found: " + pathToUtf8(path);
@@ -77,7 +149,6 @@ bool loadImageFile(
     }
     const auto* mem = reinterpret_cast<const stbi_uc*>(file.data());
     const int mem_size = static_cast<int>(file.size());
-    const uint32_t req_ch = std::clamp(desired_channels, 1u, 4u);
 
     try {
         if (hasExtension(path, ".exr")) {
@@ -94,22 +165,16 @@ bool loadImageFile(
                 std::free(rgba);
                 return false;
             }
-            out_img.width = static_cast<uint32_t>(w);
-            out_img.height = static_cast<uint32_t>(h);
-            out_img.channels = req_ch;
-            out_img.pixels.resize(static_cast<size_t>(w) * h * req_ch);
-            for (size_t i = 0; i < static_cast<size_t>(w) * h; ++i) {
-                for (uint32_t c = 0; c < req_ch; ++c) {
-                    out_img.pixels[i * req_ch + c] = rgba[i * 4 + c];
-                }
-            }
+            storeChannels(rgba, static_cast<uint32_t>(w), static_cast<uint32_t>(h), 4u, pick, 1.0f, out_img);
             std::free(rgba);
             return true;
         }
 
+        // stb decodes the channels of the file (req_comp = 0): asked for fewer, it would convert, 1 to
+        // the luminance and 2 to luminance + alpha.
         int w = 0, h = 0, comp = 0;
         if (stbi_is_hdr_from_memory(mem, mem_size)) {
-            float* data = stbi_loadf_from_memory(mem, mem_size, &w, &h, &comp, static_cast<int>(req_ch));
+            float* data = stbi_loadf_from_memory(mem, mem_size, &w, &h, &comp, 0);
             if (!data) {
                 out_error = std::string("stb_image HDR load failed: ") + (stbi_failure_reason() ? stbi_failure_reason() : "");
                 return false;
@@ -118,17 +183,15 @@ bool loadImageFile(
                 stbi_image_free(data);
                 return false;
             }
-            out_img.width = static_cast<uint32_t>(w);
-            out_img.height = static_cast<uint32_t>(h);
-            out_img.channels = req_ch;
-            out_img.pixels.assign(data, data + static_cast<size_t>(w) * h * req_ch);
+            storeChannels(data, static_cast<uint32_t>(w), static_cast<uint32_t>(h), static_cast<uint32_t>(comp), pick,
+                          1.0f, out_img);
             stbi_image_free(data);
             return true;
         }
 
         if (stbi_is_16_bit_from_memory(mem, mem_size)) {
             // 16-bit PNG/PSD: keep the full precision.
-            stbi_us* data = stbi_load_16_from_memory(mem, mem_size, &w, &h, &comp, static_cast<int>(req_ch));
+            stbi_us* data = stbi_load_16_from_memory(mem, mem_size, &w, &h, &comp, 0);
             if (!data) {
                 out_error = std::string("stb_image 16-bit load failed: ") + (stbi_failure_reason() ? stbi_failure_reason() : "");
                 return false;
@@ -137,18 +200,13 @@ bool loadImageFile(
                 stbi_image_free(data);
                 return false;
             }
-            out_img.width = static_cast<uint32_t>(w);
-            out_img.height = static_cast<uint32_t>(h);
-            out_img.channels = req_ch;
-            out_img.pixels.resize(static_cast<size_t>(w) * h * req_ch);
-            for (size_t i = 0; i < out_img.pixels.size(); ++i) {
-                out_img.pixels[i] = static_cast<float>(data[i]) * (1.0f / 65535.0f);
-            }
+            storeChannels(data, static_cast<uint32_t>(w), static_cast<uint32_t>(h), static_cast<uint32_t>(comp), pick,
+                          1.0f / 65535.0f, out_img);
             stbi_image_free(data);
             return true;
         }
 
-        stbi_uc* data = stbi_load_from_memory(mem, mem_size, &w, &h, &comp, static_cast<int>(req_ch));
+        stbi_uc* data = stbi_load_from_memory(mem, mem_size, &w, &h, &comp, 0);
         if (!data) {
             out_error = std::string("stb_image load failed: ") + (stbi_failure_reason() ? stbi_failure_reason() : "");
             return false;
@@ -157,13 +215,8 @@ bool loadImageFile(
             stbi_image_free(data);
             return false;
         }
-        out_img.width = static_cast<uint32_t>(w);
-        out_img.height = static_cast<uint32_t>(h);
-        out_img.channels = req_ch;
-        out_img.pixels.resize(static_cast<size_t>(w) * h * req_ch);
-        for (size_t i = 0; i < out_img.pixels.size(); ++i) {
-            out_img.pixels[i] = static_cast<float>(data[i]) * (1.0f / 255.0f);
-        }
+        storeChannels(data, static_cast<uint32_t>(w), static_cast<uint32_t>(h), static_cast<uint32_t>(comp), pick,
+                      1.0f / 255.0f, out_img);
         stbi_image_free(data);
         return true;
     } catch (const std::bad_alloc&) {

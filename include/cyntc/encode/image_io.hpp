@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace cyntc {
@@ -18,11 +19,25 @@ struct FloatImage {
 
 // Load PNG (8 or 16 bit), TGA, JPG, HDR (via stb_image) or EXR (via tinyexr) into interleaved float32
 // [0..1] (or linear HDR). Paths are opened as std::filesystem::path, so non-ASCII names work on Windows.
+// Fewer channels than the file has are its first ones (R, then R and G), never a luminance. More: a grey
+// file repeats its grey in the colour channels, and a missing alpha is 1.
 bool loadImageFile(
     const std::filesystem::path& path,
     uint32_t desired_channels,
     FloatImage& out_img,
     std::string& out_error);
+
+// Same, with the channels of the file named one by one: swizzle has desired_channels letters among r, g, b,
+// a ("rg", "ga", "b"...). Empty: the first channels, as above.
+bool loadImageFile(
+    const std::filesystem::path& path,
+    uint32_t desired_channels,
+    std::string_view swizzle,
+    FloatImage& out_img,
+    std::string& out_error);
+
+// channel_count letters (1..4) among r, g, b, a.
+bool isValidSwizzle(std::string_view swizzle, uint32_t channel_count) noexcept;
 
 // Save float image [0..1] as 8-bit PNG (for visual debugging/validation)
 bool saveImagePng(

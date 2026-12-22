@@ -1,4 +1,5 @@
 #include <cyntc/encode/encoder.hpp>
+#include <cyntc/encode/image_io.hpp>
 #include <cyntc/core/decoder_cpu.hpp>
 
 #include <charconv>
@@ -19,7 +20,8 @@ void printUsage() {
               << "Options:\n"
               << "  --config <path.json>        Load encoding configuration & texture list from JSON\n"
               << "  --input <file>              Add an input texture (.png/.tga/.hdr/.exr); repeatable\n"
-              << "  --channels <1..4>           Channel count for the last --input (default 4)\n"
+              << "  --channels <1..4>           Channel count for the last --input (default 4): its first channels\n"
+              << "  --swizzle <rgba letters>    Channels of the last --input to keep, e.g. rg, b, ga (sets the count)\n"
               << "  --output <file.cntc>        Output .cntc path (required)\n"
               << "  --backend <auto|gpu|cpu>    Encoding backend (default: auto)\n"
               << "  --preset <fast|balanced|compact|high> Quality preset (default: balanced)\n"
@@ -93,6 +95,15 @@ int runCli(const std::vector<std::string>& args) {
             if (cfg.textures.empty()) throw CliError("--channels must follow an --input");
             if (ch == 0 || ch > 4) throw CliError("--channels must be in [1..4]");
             cfg.textures.back().channel_count = ch;
+            cfg.textures.back().swizzle.clear();
+        } else if (arg == "--swizzle") {
+            const std::string sw = needVal("--swizzle");
+            if (cfg.textures.empty()) throw CliError("--swizzle must follow an --input");
+            if (sw.size() > 4 || !cyntc::isValidSwizzle(sw, static_cast<uint32_t>(sw.size()))) {
+                throw CliError("--swizzle must be 1 to 4 letters among r, g, b, a");
+            }
+            cfg.textures.back().swizzle = sw;
+            cfg.textures.back().channel_count = static_cast<uint32_t>(sw.size());
         } else if (arg == "--output" || arg == "-o") {
             output_path = cyntc::pathFromUtf8(needVal("--output"));
         } else if (arg == "--backend") {
