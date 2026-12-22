@@ -11,6 +11,7 @@ option(CYNTC_FETCH_SLANG "Fetch CyNNL's pinned prebuilt slangc if none is found 
 option(CYNTC_BUILD_CLI "Build cyntc-encode CLI tool" ON)
 option(CYNTC_BUILD_TESTS "Build CPU and Vulkan test suites" ON)
 option(CYNTC_BUILD_BENCH "Build Vulkan benchmark suite" ON)
+option(CYNTC_BUILD_IMAGE_CODECS "Compile stb_image, stb_image_write and TinyEXR (OFF: the host provides them)" ON)
 
 set(CYNTC_SLANGC_PATH "" CACHE FILEPATH "Optional explicit path to slangc executable")
 
@@ -134,9 +135,16 @@ endif()
 
 # Implementation units of the header-only image codecs (stb_image, stb_image_write, tinyexr):
 # third-party code, compiled without CyNTC's warning flags.
-add_library(cyntc_image_codecs STATIC src/encode/common/image_codecs.cpp)
-target_link_libraries(cyntc_image_codecs PUBLIC cyntc_stb cyntc_tinyexr)
-cyntc_configure_third_party_target(cyntc_image_codecs)
+# CYNTC_BUILD_IMAGE_CODECS=OFF: the host program already defines them. It links its own, for instance
+# with target_link_libraries(cyntc_image_codecs INTERFACE <its library>) after adding this folder.
+if(CYNTC_BUILD_IMAGE_CODECS)
+    add_library(cyntc_image_codecs STATIC src/encode/common/image_codecs.cpp)
+    target_link_libraries(cyntc_image_codecs PUBLIC cyntc_stb cyntc_tinyexr)
+    cyntc_configure_third_party_target(cyntc_image_codecs)
+else()
+    add_library(cyntc_image_codecs INTERFACE)
+    target_link_libraries(cyntc_image_codecs INTERFACE cyntc_stb cyntc_tinyexr)
+endif()
 
 add_library(cyntc_encode STATIC ${CYNTC_ENCODE_SOURCES})
 add_library(CyNTC::encode ALIAS cyntc_encode)

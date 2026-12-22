@@ -32,7 +32,9 @@ defined in the file itself, with `TINYEXR_USE_MINIZ=0`, `TINYEXR_USE_STB_ZLIB=1`
 `TINYEXR_USE_THREAD=0`, `TINYEXR_USE_OPENMP=0`). It is third-party code: compile it without
 CyNTC's warning flags (it also wraps the includes in `#pragma clang diagnostic push` /
 `ignored "-Weverything"` / `pop`, so it builds cleanly with them). It belongs to the encoder (a tool),
-not to the runtime. No SIMD kernel, no C source, nothing excluded per platform.
+not to the runtime. A host that already defines these functions leaves the file out
+(`CYNTC_BUILD_IMAGE_CODECS=OFF` with CyNTC's CMake) and links its own: `image_io.cpp` only includes
+the declarations. No SIMD kernel, no C source, nothing excluded per platform.
 
 ## 2. Definitions
 
