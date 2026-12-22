@@ -290,44 +290,85 @@ public uint4 encodeBc5Block(float2 pixels[16]) {
 
 // =============================================================================
 // BC6H (HDR unsigned float RGB, 128-bit / uint4): Mode 11 (1 subset, 10-bit endpoints, 4-bit indices)
+//
+// The hardware interpolates the BITS of the half floats, a nearly logarithmic scale: endpoints and
+// indices are chosen in that space, never on linear values.
 // =============================================================================
-uint floatToBc6hU10(float v) {
-    // Convert non-negative float -> binary16 bits [0..0x7BFF] -> 10-bit quantized endpoint [0..1023]
-    uint h = f32tof16(clamp(v, 0.0, 65504.0)) & 0x7FFFu;
-    // Match finishBc6hHalf: unquant16 = (q << 6) -> half = (unquant16 * 31) >> 6 == q * 31
-    // Inverse: q = round(h / 31.0)
-    return min(uint(round(float(h) * (1.0 / 31.0))), 1023u);
+
+// Half-float bits [0, 0x7BFF] of a colour.
+float3 bc6hHalfBits(float3 v) {
+    uint3 h = f32tof16(clamp(v, 0.0, 65504.0)) & 0x7FFFu;
+    return float3(min(h, uint3(0x7BFFu)));
 }
 
-float bc6hU10ToFloat(uint q) {
-    uint h = min(q * 31u, 0x7BFFu);
-    return f16tof32(h);
+// Half-float bits a 10-bit endpoint decodes to: 31 q + 15, and exactly 0 and 0x7BFF at both ends.
+float3 bc6hEndpointBits(uint3 q) {
+    float3 h = float3(q * 31u + 15u);
+    h = select(q == uint3(0u), float3(0.0), h);
+    return select(q == uint3(1023u), float3(31743.0), h);
+}
+
+uint3 bc6hQuantizeEndpoint(float3 bits) {
+    return uint3(clamp(round((bits - 15.0) * (1.0 / 31.0)), 0.0, 1023.0));
 }
 
 public uint4 encodeBc6hBlock(float3 pixels[16]) {
-    float3 minC = float3(65504.0, 65504.0, 65504.0);
-    float3 maxC = float3(0.0, 0.0, 0.0);
+    // A channel counts in full from 1/8 of the brightest one of the block, and less and less below:
+    // on this scale, noise too dark to be seen would otherwise take the axis from the visible colours.
+    float3 peak = float3(0.0);
+    for (uint i = 0; i < 16u; ++i) peak = max(peak, clamp(pixels[i], 0.0, 65504.0));
+    float brightest = max(max(peak.x, peak.y), max(peak.z, 1e-7));
+    float3 weight = clamp(peak * (8.0 / brightest), 1.0 / 256.0, 1.0);
+
+    float3 p[16];
+    float3 meanP = float3(0.0);
     for (uint i = 0; i < 16u; ++i) {
-        float3 p = clamp(pixels[i], 0.0, 65504.0);
-        minC = min(minC, p);
-        maxC = max(maxC, p);
+        p[i] = bc6hHalfBits(pixels[i]) * weight;
+        meanP += p[i] * (1.0 / 16.0);
     }
 
-    uint3 e0 = uint3(floatToBc6hU10(minC.x), floatToBc6hU10(minC.y), floatToBc6hU10(minC.z));
-    uint3 e1 = uint3(floatToBc6hU10(maxC.x), floatToBc6hU10(maxC.y), floatToBc6hU10(maxC.z));
+    // Principal axis: from the pixel furthest from the mean, then power iterations.
+    float maxDist2 = 0.0;
+    float3 axis = float3(0.0);
+    for (uint i = 0; i < 16u; ++i) {
+        float3 d = p[i] - meanP;
+        float d2 = dot(d, d);
+        if (d2 > maxDist2) { maxDist2 = d2; axis = d; }
+    }
+    float tMin = 0.0, tMax = 0.0;
+    if (maxDist2 > 1.0) {
+        axis = normalize(axis);
+        for (uint it = 0; it < 3u; ++it) {
+            float3 cov = float3(0.0);
+            for (uint i = 0; i < 16u; ++i) {
+                float3 d = p[i] - meanP;
+                cov += d * dot(d, axis);
+            }
+            if (dot(cov, cov) > 1e-6) axis = normalize(cov);
+        }
+        for (uint i = 0; i < 16u; ++i) {
+            float t = dot(p[i] - meanP, axis);
+            tMin = min(tMin, t);
+            tMax = max(tMax, t);
+        }
+    }
+    uint3 e0 = bc6hQuantizeEndpoint((meanP + axis * tMin) / weight);
+    uint3 e1 = bc6hQuantizeEndpoint((meanP + axis * tMax) / weight);
 
-    float3 f0 = float3(bc6hU10ToFloat(e0.x), bc6hU10ToFloat(e0.y), bc6hU10ToFloat(e0.z));
-    float3 f1 = float3(bc6hU10ToFloat(e1.x), bc6hU10ToFloat(e1.y), bc6hU10ToFloat(e1.z));
-
-    // Project pixels in log-like half-float space for perceptual accuracy
-    float3 dir = f1 - f0;
-    float denom = max(dot(dir, dir), 1e-8);
-
+    // Nearest of the 16 real weights (BC6H and BC7 share them) on the segment the hardware decodes.
+    float3 f0 = bc6hEndpointBits(e0) * weight;
+    float3 dir = bc6hEndpointBits(e1) * weight - f0;
+    float invLen2 = 1.0 / max(dot(dir, dir), 1e-8);
     uint idx[16];
     for (uint i = 0; i < 16u; ++i) {
-        float3 p = clamp(pixels[i], 0.0, 65504.0);
-        float t = clamp(dot(p - f0, dir) / denom, 0.0, 1.0);
-        idx[i] = uint(round(t * 15.0));
+        float t = clamp(dot(p[i] - f0, dir) * invLen2, 0.0, 1.0);
+        uint k = uint(round(t * 15.0));
+        uint lo = (k > 0u) ? k - 1u : 0u;
+        uint hi = min(k + 1u, 15u);
+        uint best = k;
+        if (abs(kBc7W4[lo] - t) < abs(kBc7W4[best] - t)) best = lo;
+        if (abs(kBc7W4[hi] - t) < abs(kBc7W4[best] - t)) best = hi;
+        idx[i] = best;
     }
 
     // Anchor 0 requires MSB (bit 3) of idx[0] == 0; swap endpoints if idx[0] >= 8

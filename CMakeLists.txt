@@ -203,6 +203,7 @@ if(CYNTC_BUILD_TESTS)
             tests/vulkan/test_runtime_robustness.cpp
             tests/vulkan/test_record_forms.cpp
             tests/vulkan/test_inline_parity.cpp
+            tests/vulkan/test_block_encoders.cpp
         )
         # Test-only program (hardware sampling of the transcoded blocks).
         cyntc_add_slang_shader(
@@ -213,6 +214,16 @@ if(CYNTC_BUILD_TESTS)
             PROFILE spirv_1_5
             OUTPUT_DIR "${CMAKE_CURRENT_BINARY_DIR}/spirv/CyNTC-tests"
             OUTPUT_HEADER "${CYNTC_SHADER_GEN_DIR}/tests/hw_sample_verify_spv.hpp"
+        )
+        # The block encoders (shaders/encoders) on blocks given by the test.
+        cyntc_add_slang_shader(
+            NAME block_encode
+            SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/tests/vulkan/shaders/cyntc_block_encode.slang"
+            ENTRY mainBlockEncode
+            STAGE compute
+            PROFILE spirv_1_5
+            OUTPUT_DIR "${CMAKE_CURRENT_BINARY_DIR}/spirv/CyNTC-tests"
+            OUTPUT_HEADER "${CYNTC_SHADER_GEN_DIR}/tests/block_encode_spv.hpp"
         )
         # Inline sampling from a host shader (shaders/public/cyntc_inline*.slang): parity with Mode A.
         set(_cyntc_inline_test_headers "")
@@ -242,6 +253,7 @@ if(CYNTC_BUILD_TESTS)
                 "${CYNTC_SHADER_GEN_DIR}/tests/inline_parity_coopvec_${_l}_spv.hpp")
         endforeach()
         add_custom_target(cyntc_test_shaders DEPENDS "${CYNTC_SHADER_GEN_DIR}/tests/hw_sample_verify_spv.hpp"
+            "${CYNTC_SHADER_GEN_DIR}/tests/block_encode_spv.hpp"
             ${_cyntc_inline_test_headers})
         add_dependencies(cyntc-tests-vulkan cyntc_test_shaders cyntc_spirv)
         target_include_directories(cyntc-tests-vulkan PRIVATE "${CYNTC_SHADER_GEN_DIR}/tests")
