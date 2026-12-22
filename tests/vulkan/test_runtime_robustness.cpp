@@ -143,6 +143,28 @@ ModeARun runModeA(cyntc::test::VkTestContext& ctx, const cyntc::runtime::ModeAPi
 
 } // namespace
 
+TEST_CASE("Every backend the device supports has its pipelines") {
+    // A driver that cannot compile an optional pipeline is not an error for the runtime, which takes a
+    // slower backend without a word: only this test tells.
+    cyntc::test::VkTestContext ctx;
+    std::string err;
+    REQUIRE_MESSAGE(ctx.init(&err), err);
+    const auto& caps = ctx.runtime.capabilities();
+    cyntc::runtime::TileDecompressor decomp;
+    REQUIRE_MESSAGE(decomp.init(ctx.runtime, &err), err);
+    cyntc::runtime::ModeAPipeline mode_a;
+    REQUIRE_MESSAGE(mode_a.init(ctx.runtime, &err), err);
+    for (const bool astc_6x6 : {false, true}) {
+        CAPTURE(astc_6x6);
+        if (caps.supports_dp4a) CHECK((decomp.resolveBackend(ModeABackend::Dp4a, astc_6x6) == ModeABackend::Dp4a));
+        if (caps.supports_coop_matrix) {
+            CHECK((decomp.resolveBackend(ModeABackend::CoopMat, astc_6x6) == ModeABackend::CoopMat));
+        }
+    }
+    if (caps.supports_dp4a) CHECK(mode_a.supportsBackend(ModeABackend::Dp4a));
+    if (caps.supports_coop_vector) CHECK(mode_a.supportsBackend(ModeABackend::CoopVec));
+}
+
 TEST_CASE("Mode A: descriptor set layout decides the backend (Auto never picks CoopVec on a regular set)") {
     cyntc::test::VkTestContext ctx;
     std::string err;

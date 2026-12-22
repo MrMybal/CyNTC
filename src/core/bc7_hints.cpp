@@ -117,11 +117,16 @@ float evalMode6Mse(const float blk[16][4]) noexcept {
         q0[c] = roundToUint(std::clamp(mn[c], 0.0f, 1.0f) * 255.0f);
         q1[c] = roundToUint(std::clamp(mx[c], 0.0f, 1.0f) * 255.0f);
     }
-    const uint32_t p0 = ((q0[0] & 1u) + (q0[1] & 1u) + (q0[2] & 1u) + (q0[3] & 1u) >= 2u) ? 1u : 0u;
-    const uint32_t p1 = ((q1[0] & 1u) + (q1[1] & 1u) + (q1[2] & 1u) + (q1[3] & 1u) >= 2u) ? 1u : 0u;
+    auto pBit = [](const uint32_t q[4]) {
+        return (q[3] == 255u || (q[0] & 1u) + (q[1] & 1u) + (q[2] & 1u) + (q[3] & 1u) >= 2u) ? 1u : 0u;
+    };
+    const uint32_t p0 = pBit(q0);
+    const uint32_t p1 = pBit(q1);
+    const bool flat_opaque = q0[3] == 255u && std::equal(q0, q0 + 4, q1);
     float f0[4], f1[4], dir[4];
     for (int c = 0; c < 4; ++c) {
-        f0[c] = static_cast<float>(((q0[c] >> 1u) << 1u) | p0) * (1.0f / 255.0f);
+        const uint32_t low = flat_opaque ? std::max(q0[c], 1u) - 1u : q0[c];
+        f0[c] = static_cast<float>(((low >> 1u) << 1u) | p0) * (1.0f / 255.0f);
         f1[c] = static_cast<float>(((q1[c] >> 1u) << 1u) | p1) * (1.0f / 255.0f);
         dir[c] = f1[c] - f0[c];
     }

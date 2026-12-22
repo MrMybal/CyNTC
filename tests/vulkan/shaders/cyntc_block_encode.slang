@@ -7,7 +7,7 @@ import cyntc_bcn;
 
 struct BlockEncodePC {
     uint block_count;
-    uint mode; // 0: encodeBc6hBlock, 1: encodeBc7Mode6
+    uint mode; // 0: encodeBc6hBlock, 1: encodeBc7Block without a hint, 2: with the hint "mode 6"
 };
 
 [[vk::push_constant]]
@@ -29,7 +29,6 @@ public void mainBlockEncode(uint3 tid : SV_DispatchThreadID) {
     if (pc.mode == 0u) {
         gBlocks[tid.x] = encodeBc6hBlock(rgb);
     } else {
-        float mse;
-        gBlocks[tid.x] = encodeBc7Mode6(px, mse);
+        gBlocks[tid.x] = encodeBc7Block(px, (pc.mode == 1u) ? 0xFFu : 0u);
     }
 }

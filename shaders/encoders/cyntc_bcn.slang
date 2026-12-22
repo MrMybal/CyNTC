@@ -418,11 +418,15 @@ public uint4 encodeBc7Mode6(float4 pixels[16], out float outMse) {
     uint4 q0 = uint4(round(clamp(minC, 0.0, 1.0) * 255.0));
     uint4 q1 = uint4(round(clamp(maxC, 0.0, 1.0) * 255.0));
 
-    // Choose p-bits by majority of LSBs of each endpoint
-    uint p0 = ((q0.x & 1u) + (q0.y & 1u) + (q0.z & 1u) + (q0.w & 1u) >= 2u) ? 1u : 0u;
-    uint p1 = ((q1.x & 1u) + (q1.y & 1u) + (q1.z & 1u) + (q1.w & 1u) >= 2u) ? 1u : 0u;
+    // The p-bit is the lowest bit of the four channels of an endpoint: the majority chooses it, but an
+    // opaque endpoint needs it set (alpha 255 would become 254).
+    uint p0 = (q0.w == 255u || (q0.x & 1u) + (q0.y & 1u) + (q0.z & 1u) + (q0.w & 1u) >= 2u) ? 1u : 0u;
+    uint p1 = (q1.w == 255u || (q1.x & 1u) + (q1.y & 1u) + (q1.z & 1u) + (q1.w & 1u) >= 2u) ? 1u : 0u;
 
-    uint4 c0 = q0 >> 1u;
+    // A flat opaque block is left with odd values only: an even one lies halfway between two of them.
+    uint4 diff = q0 ^ q1;
+    bool flatOpaque = q0.w == 255u && (diff.x | diff.y | diff.z | diff.w) == 0u;
+    uint4 c0 = (flatOpaque ? q0 - min(q0, uint4(1u, 1u, 1u, 1u)) : q0) >> 1u;
     uint4 c1 = q1 >> 1u;
 
     float4 f0 = float4((c0 << 1u) | p0) * (1.0 / 255.0);
@@ -465,7 +469,9 @@ public uint4 encodeBc7Mode6(float4 pixels[16], out float outMse) {
         bw.write(idx[i], (i == 0u) ? 3u : 4u);
     }
     outMse = mse;
-    return bw.words;
+    // Black has no odd neighbour below: Mode 1 (alpha always 255) with every endpoint and index at 0.
+    bool black = flatOpaque && (q0.x | q0.y | q0.z) == 0u;
+    return black ? uint4(2u, 0u, 0u, 0u) : bw.words;
 }
 
 public uint4 encodeBc7Mode1Partition(float4 pixels[16], uint partId, out float outMse) {

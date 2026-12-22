@@ -19,7 +19,7 @@ namespace {
 
 using Texel = std::array<float, 4>;
 using Block = std::array<uint8_t, 16>;
-enum class Encoder : uint32_t { Bc6h = 0, Bc7Mode6 = 1 };
+enum class Encoder : uint32_t { Bc6h = 0, Bc7 = 1, Bc7HintMode6 = 2 };
 
 // texels: 16 per block.
 std::vector<Block> encodeBlocks(cyntc::test::VkTestContext& ctx, Encoder encoder, const std::vector<Texel>& texels) {
@@ -260,4 +260,85 @@ TEST_CASE("BC6H encoder: error on HDR pictures") {
     const auto dark = bc6hError(ctx, [&](uint32_t x, uint32_t y) { return noise[y * 256u + x]; });
     report("bright red over dark blue noise", dark);
     CHECK(dark.log_rmse < 0.015);
+}
+
+TEST_CASE("BC7 encoder: an opaque block decodes to an alpha of 255, black stays black") {
+    cyntc::test::VkTestContext ctx;
+    std::string err;
+    REQUIRE_MESSAGE(ctx.init(&err), err);
+
+    // Every flat colour of a 52^3 grid (multiples of 5), then opaque gradients and noise.
+    std::vector<std::array<int, 3>> flat;
+    for (int r = 0; r <= 255; r += 5) {
+        for (int g = 0; g <= 255; g += 5) {
+            for (int b = 0; b <= 255; b += 5) flat.push_back({r, g, b});
+        }
+    }
+    std::vector<Texel> texels;
+    texels.reserve((flat.size() + 4096u) * 16u);
+    for (const auto& c : flat) {
+        texels.insert(texels.end(), 16u, Texel{c[0] / 255.0f, c[1] / 255.0f, c[2] / 255.0f, 1.0f});
+    }
+    std::mt19937 rng(11);
+    auto uniform = [&]() { return static_cast<float>(rng() >> 8) / 16777216.0f; };
+    for (uint32_t b = 0; b < 4096u; ++b) {
+        const Texel from{uniform(), uniform(), uniform(), 1.0f}, to{uniform(), uniform(), uniform(), 1.0f};
+        const float noise = (b & 1u) ? 0.1f : 0.0f;
+        for (uint32_t i = 0; i < 16u; ++i) {
+            Texel t{};
+            for (size_t c = 0; c < 3; ++c) {
+                t[c] = std::clamp(from[c] + (to[c] - from[c]) * (static_cast<float>(i) / 15.0f) + noise * (uniform() - 0.5f), 0.0f, 1.0f);
+            }
+            t[3] = 1.0f;
+            texels.push_back(t);
+        }
+    }
+
+    for (const Encoder encoder : {Encoder::Bc7, Encoder::Bc7HintMode6}) {
+        const auto blocks = encodeBlocks(ctx, encoder, texels);
+        size_t not_opaque = 0, off_by_more = 0, off = 0;
+        double squares = 0.0; // of the errors on the gradients, RGB, in 1/255
+        for (size_t b = 0; b < blocks.size(); ++b) {
+            uint8_t rgba[64];
+            cyntc::ref::decodeBc7Block(blocks[b].data(), rgba);
+            bool opaque = true;
+            int worst = 0;
+            for (size_t i = 0; i < 16; ++i) {
+                opaque = opaque && rgba[i * 4 + 3] == 255;
+                if (b < flat.size()) {
+                    for (size_t c = 0; c < 3; ++c) worst = std::max(worst, std::abs(rgba[i * 4 + c] - flat[b][c]));
+                } else {
+                    for (size_t c = 0; c < 3; ++c) {
+                        const double d = rgba[i * 4 + c] - 255.0 * texels[b * 16 + i][c];
+                        squares += d * d;
+                    }
+                }
+            }
+            not_opaque += !opaque;
+            off += worst != 0;
+            off_by_more += worst > 1;
+        }
+        const bool hint = encoder == Encoder::Bc7HintMode6;
+        MESSAGE(std::string(hint ? "hint mode 6" : "no hint") << ": " << not_opaque << " / " << blocks.size()
+                << " opaque blocks with an alpha below 255; flat colours not exact: " << off << " / " << flat.size()
+                << "; RGB error of the gradients " << std::sqrt(squares / ((blocks.size() - flat.size()) * 48.0)) << " / 255");
+        CHECK(not_opaque == 0u);
+        CHECK(off_by_more == 0u);
+        // Only a channel at 0 next to one that is not may be one step off.
+        size_t with_zero = 0;
+        for (const auto& c : flat) with_zero += (c[0] == 0 || c[1] == 0 || c[2] == 0) && (c[0] + c[1] + c[2] != 0);
+        CHECK(off <= with_zero);
+        uint8_t black[64];
+        cyntc::ref::decodeBc7Block(blocks[0].data(), black);
+        CHECK(black[0] + black[1] + black[2] == 0);
+    }
+
+    // Translucent blocks are free to use both values of the shared bit: 254 stays 254.
+    texels.assign(16u, Texel{250 / 255.0f, 128 / 255.0f, 64 / 255.0f, 254 / 255.0f});
+    uint8_t rgba[64];
+    cyntc::ref::decodeBc7Block(encodeBlocks(ctx, Encoder::Bc7, texels)[0].data(), rgba);
+    CHECK(rgba[0] == 250);
+    CHECK(rgba[1] == 128);
+    CHECK(rgba[2] == 64);
+    CHECK(rgba[3] == 254);
 }
