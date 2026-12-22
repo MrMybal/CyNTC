@@ -11,9 +11,11 @@
 #include "hw_sample_verify_spv.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstring>
 #include <iostream>
+#include <random>
 #include <vector>
 
 namespace {
@@ -209,6 +211,94 @@ cyntc::FloatImage makeHdrTex(uint32_t w, uint32_t h) {
 }
 
 } // namespace
+
+TEST_CASE("The CPU reference BC7 decoder agrees with the texture unit on every mode") {
+    cyntc::test::VkTestContext ctx;
+    std::string err;
+    REQUIRE_MESSAGE(ctx.init(&err), err);
+
+    // Random blocks, 2048 of each mode: every partition and every bit of every field gets used.
+    constexpr uint32_t kSize = 512, kBlocks = (kSize / 4u) * (kSize / 4u);
+    if (!ctx.runtime.isFormatUsable(VK_FORMAT_BC7_UNORM_BLOCK, &err)) {
+        MESSAGE("BC7 textures not available: " << err);
+        return;
+    }
+    std::vector<uint8_t> blocks(static_cast<size_t>(kBlocks) * 16u);
+    std::mt19937 rng(3);
+    for (auto& b : blocks) b = static_cast<uint8_t>(rng() >> 24);
+    for (uint32_t b = 0; b < kBlocks; ++b) {
+        const uint32_t mode = b % 8u;
+        blocks[b * 16u] = static_cast<uint8_t>((blocks[b * 16u] | 1u) << mode); // lowest set bit = the mode
+    }
+
+    cyntc::runtime::GpuBuffer staging{};
+    REQUIRE_MESSAGE(ctx.runtime.createBuffer(blocks.size(), VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+                                             VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+                                             staging, &err), err);
+    void* mapped = nullptr;
+    REQUIRE(vkMapMemory(ctx.device, staging.memory, 0, blocks.size(), 0, &mapped) == VK_SUCCESS);
+    std::memcpy(mapped, blocks.data(), blocks.size());
+    vkUnmapMemory(ctx.device, staging.memory);
+    cyntc::runtime::GpuCompressedImage img{};
+    REQUIRE_MESSAGE(ctx.runtime.createCompressedImage(kSize, kSize, 1, VK_FORMAT_BC7_UNORM_BLOCK,
+                                                      VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, img, &err), err);
+    REQUIRE(ctx.submitAndWait(ctx.compute_queue, ctx.command_pool, [&](VkCommandBuffer cmd) {
+        VkImageMemoryBarrier2 ib{};
+        ib.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2;
+        ib.dstStageMask = VK_PIPELINE_STAGE_2_TRANSFER_BIT;
+        ib.dstAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+        ib.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+        ib.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+        ib.srcQueueFamilyIndex = ib.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        ib.image = img.image;
+        ib.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        VkDependencyInfo di{};
+        di.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
+        di.imageMemoryBarrierCount = 1;
+        di.pImageMemoryBarriers = &ib;
+        vkCmdPipelineBarrier2(cmd, &di);
+        VkBufferImageCopy copy{};
+        copy.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+        copy.imageExtent = {kSize, kSize, 1};
+        vkCmdCopyBufferToImage(cmd, staging.buffer, img.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
+        ib.srcStageMask = VK_PIPELINE_STAGE_2_TRANSFER_BIT;
+        ib.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+        ib.dstStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+        ib.dstAccessMask = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
+        ib.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+        ib.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        vkCmdPipelineBarrier2(cmd, &di);
+        return true;
+    }));
+
+    VkSamplerCreateInfo sci{};
+    sci.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
+    sci.magFilter = VK_FILTER_NEAREST;
+    sci.minFilter = VK_FILTER_NEAREST;
+    VkSampler sampler = VK_NULL_HANDLE;
+    REQUIRE(vkCreateSampler(ctx.device, &sci, nullptr, &sampler) == VK_SUCCESS);
+    const auto hw = sampleCompressedImageOnGpu(ctx, img.view, sampler, kSize, kSize);
+
+    std::array<uint32_t, 8> wrong{};
+    for (uint32_t b = 0; b < kBlocks; ++b) {
+        uint8_t rgba[64];
+        cyntc::ref::decodeBc7Block(blocks.data() + b * 16u, rgba);
+        const uint32_t bx = (b % (kSize / 4u)) * 4u, by = (b / (kSize / 4u)) * 4u;
+        bool same = true;
+        for (uint32_t i = 0; i < 16u; ++i) {
+            const float* px = hw.data() + (static_cast<size_t>(by + i / 4u) * kSize + bx + i % 4u) * 4u;
+            for (uint32_t c = 0; c < 4u; ++c) same = same && std::lround(px[c] * 255.0f) == rgba[i * 4u + c];
+        }
+        wrong[b % 8u] += !same;
+    }
+    for (uint32_t mode = 0; mode < 8u; ++mode) {
+        CAPTURE(mode);
+        CHECK(wrong[mode] == 0u);
+    }
+    vkDestroySampler(ctx.device, sampler, nullptr);
+    ctx.runtime.destroyCompressedImage(img);
+    ctx.runtime.destroyBuffer(staging);
+}
 
 TEST_CASE("Mode C Fused 1-pass Latent -> MLP -> BC1/BC3/BC4/BC5/BC7 (fast & BCH7 hints) + HW Sample verification") {
     cyntc::test::VkTestContext ctx;

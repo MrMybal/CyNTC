@@ -75,6 +75,54 @@ TEST_CASE("CPU reference BC7 Mode 6 decoder") {
     CHECK(rgba[3] == 254);
 }
 
+TEST_CASE("CPU reference BC7 decoder: the modes with three subsets (0 and 2)") {
+    // Both modes, partition 6 (rows 0022 0022 1111 1111): red, green and blue subsets, whose two endpoints
+    // are the colour (index 0) and black (highest index). One pixel of each subset is black.
+    const char subset[17] = "0022002211111111";
+    for (const uint32_t mode : {0u, 2u}) {
+        CAPTURE(mode);
+        const uint32_t color_bits = (mode == 0u) ? 4u : 5u, index_bits = (mode == 0u) ? 3u : 2u;
+        const uint32_t second = 15u, third = 3u; // anchor pixels of this partition
+        const uint32_t black[3] = {5u, 9u, 6u};  // one pixel of subsets 0, 1 and 2
+        std::vector<uint8_t> block(16, 0u);      // a heap block: one byte too far is seen by AddressSanitizer
+        uint32_t pos = 0;
+        auto writeBits = [&](uint32_t val, uint32_t count) {
+            for (uint32_t i = 0; i < count; ++i, ++pos) {
+                if ((val >> i) & 1u) block[pos >> 3] |= static_cast<uint8_t>(1u << (pos & 7u));
+            }
+        };
+        writeBits(1u << mode, mode + 1u);
+        writeBits(6u, (mode == 0u) ? 4u : 6u);
+        for (uint32_t c = 0; c < 3u; ++c) {
+            for (uint32_t s = 0; s < 3u; ++s) {
+                writeBits(s == c ? (1u << color_bits) - 1u : 0u, color_bits); // first endpoint: the colour
+                writeBits(0u, color_bits);                                    // second endpoint: black
+            }
+        }
+        if (mode == 0u) {
+            for (uint32_t e = 0; e < 6u; ++e) writeBits(0u, 1u);
+        }
+        for (uint32_t i = 0; i < 16u; ++i) {
+            const bool anchor = i == 0u || i == second || i == third;
+            const bool dark = i == black[0] || i == black[1] || i == black[2];
+            writeBits(dark ? (1u << index_bits) - 1u : 0u, anchor ? index_bits - 1u : index_bits);
+        }
+        REQUIRE(pos == 128u);
+
+        uint8_t rgba[16 * 4]{};
+        cyntc::ref::decodeBc7Block(block.data(), rgba);
+        const int full = (mode == 0u) ? 247 : 255; // mode 0: 4 bits and a p-bit of 0
+        for (uint32_t i = 0; i < 16u; ++i) {
+            CAPTURE(i);
+            const bool dark = i == black[0] || i == black[1] || i == black[2];
+            for (uint32_t c = 0; c < 3u; ++c) {
+                CHECK(static_cast<int>(rgba[i * 4 + c]) == ((!dark && subset[i] - '0' == static_cast<int>(c)) ? full : 0));
+            }
+            CHECK(rgba[i * 4 + 3] == 255);
+        }
+    }
+}
+
 TEST_CASE("CPU reference ASTC LDR void-extent decoder (4x4 and 6x6)") {
     uint8_t astc[16]{};
     astc[0] = 0xFC; // void-extent marker [8:0] = 0x1FC

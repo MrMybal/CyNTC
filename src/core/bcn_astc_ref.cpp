@@ -9,6 +9,7 @@ namespace cyntc::ref {
 
 namespace {
 
+// Bits of a 16-byte block; those after the end read as 0.
 struct BitReader {
     const uint8_t* data;
     uint32_t bit_pos = 0;
@@ -18,7 +19,7 @@ struct BitReader {
         for (uint32_t i = 0; i < count; ++i) {
             const uint32_t byte_idx = bit_pos >> 3;
             const uint32_t bit_idx = bit_pos & 7u;
-            val |= ((static_cast<uint32_t>(data[byte_idx]) >> bit_idx) & 1u) << i;
+            if (byte_idx < 16u) val |= ((static_cast<uint32_t>(data[byte_idx]) >> bit_idx) & 1u) << i;
             ++bit_pos;
         }
         return val;
@@ -112,6 +113,31 @@ constexpr uint8_t kBc7Anchor2[64] = {
     15, 2, 8, 2, 2, 8, 8,15,  2, 8, 2, 2, 8, 8, 2, 2,
     15,15, 6, 8, 2, 8,15,15,  2, 8, 2, 2, 2,15,15, 6,
      6, 2, 6, 8,15,15, 2, 2, 15,15,15,15,15, 2, 2,15
+};
+
+// BC7 partitions into three subsets (modes 0 and 2): 2 bits per pixel, pixel 0 in the low bits.
+constexpr uint32_t kBc7Part3[64] = {
+    0xAA685050u, 0x6A5A5040u, 0x5A5A4200u, 0x5450A0A8u, 0xA5A50000u, 0xA0A05050u, 0x5555A0A0u, 0x5A5A5050u,
+    0xAA550000u, 0xAA555500u, 0xAAAA5500u, 0x90909090u, 0x94949494u, 0xA4A4A4A4u, 0xA9A59450u, 0x2A0A4250u,
+    0xA5945040u, 0x0A425054u, 0xA5A5A500u, 0x55A0A0A0u, 0xA8A85454u, 0x6A6A4040u, 0xA4A45000u, 0x1A1A0500u,
+    0x0050A4A4u, 0xAAA59090u, 0x14696914u, 0x69691400u, 0xA08585A0u, 0xAA821414u, 0x50A4A450u, 0x6A5A0200u,
+    0xA9A58000u, 0x5090A0A8u, 0xA8A09050u, 0x24242424u, 0x00AA5500u, 0x24924924u, 0x24499224u, 0x50A50A50u,
+    0x500AA550u, 0xAAAA4444u, 0x66660000u, 0xA5A0A5A0u, 0x50A050A0u, 0x69286928u, 0x44AAAA44u, 0x66666600u,
+    0xAA444444u, 0x54A854A8u, 0x95809580u, 0x96969600u, 0xA85454A8u, 0x80959580u, 0xAA141414u, 0x96960000u,
+    0xAAAA1414u, 0xA05050A0u, 0xA0A5A5A0u, 0x96000000u, 0x40804080u, 0xA9A8A9A8u, 0xAAAAAA44u, 0x2A4A5254u
+};
+// Their second and third anchor pixels (one index bit less, like pixel 0).
+constexpr uint8_t kBc7Anchor3Second[64] = {
+     3,  3, 15, 15,  8,  3, 15, 15,  8,  8,  6,  6,  6,  5,  3,  3,
+     3,  3,  8, 15,  3,  3,  6, 10,  5,  8,  8,  6,  8,  5, 15, 15,
+     8, 15,  3,  5,  6, 10,  8, 15, 15,  3, 15,  5, 15, 15, 15, 15,
+     3, 15,  5,  5,  5,  8,  5, 10,  5, 10,  8, 13, 15, 12,  3,  3
+};
+constexpr uint8_t kBc7Anchor3Third[64] = {
+    15,  8,  8,  3, 15, 15,  3,  8, 15, 15, 15, 15, 15, 15, 15,  8,
+    15,  8, 15,  3, 15,  8, 15,  8,  3, 15,  6, 10, 15, 15, 10,  8,
+    15,  3, 15, 10, 10,  8,  9, 10,  6, 15,  8, 15,  3,  6,  6,  8,
+    15,  3, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15,  3, 15, 15,  8
 };
 
 } // namespace
@@ -328,13 +354,13 @@ void decodeBc7Block(const uint8_t block[16], uint8_t out_rgba[16 * 4]) noexcept 
     auto subsetOf = [&](uint32_t px) -> uint32_t {
         if (mi.subsets == 1) return 0;
         if (mi.subsets == 2) return (kBc7Part2[partition & 63u] >> px) & 1u;
-        return 0; // Mode 0/2 3-subset rarely used by real-time GPU encoders; Mode 1/3/4/5/6/7 fully decoded
+        return (kBc7Part3[partition & 63u] >> (px * 2u)) & 3u;
     };
 
     auto isAnchor = [&](uint32_t px) -> bool {
         if (px == 0) return true;
-        if (mi.subsets == 2 && px == kBc7Anchor2[partition & 63u]) return true;
-        return false;
+        if (mi.subsets == 2) return px == kBc7Anchor2[partition & 63u];
+        return mi.subsets == 3 && (px == kBc7Anchor3Second[partition & 63u] || px == kBc7Anchor3Third[partition & 63u]);
     };
 
     uint32_t idx1[16]{};
