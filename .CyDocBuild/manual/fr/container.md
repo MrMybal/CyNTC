@@ -6,7 +6,7 @@ section: API
 kind: api
 parent: integration
 order: 50
-sourceRevision: 2
+sourceRevision: 3
 ---
 
 ## Charger et valider une ressource {#load}
@@ -42,6 +42,12 @@ const auto pixels = cyntc::decodeMipCpu(
 `CntcAsset` contient l’en-tête du fichier, les descripteurs des textures regroupées, les métadonnées des mips et grilles, les en-têtes et données MLP, les données latentes et les blocs facultatifs. `findMlp(mlp_id)` recherche le modèle référencé par une ressource. `effectiveBpp()`, `equivalentDesktopBpp()` et `equivalentArmBpp()` fournissent les comparaisons de taille.
 
 Utilisez le sérialiseur au lieu d’écrire directement la mémoire des objets C++. Préservez les blocs facultatifs et les métadonnées MLP et de canaux lorsque vous transformez les ressources. `BCH7` est un bloc facultatif d’indications pour la reconstruction BC7 ; il n’est pas requis pour le décodage neuronal de base.
+
+## Versions du format {#versions}
+
+`grid_header.flags` (`cyntc::GridFlags`) indique comment lire les grilles latentes : le réseau a été entraîné avec ces règles, et chaque décodeur les suit. L’encodeur écrit le format 2.0. Les fichiers au format 1.x se lisent toujours, avec les règles de leur entraînement, et `serializeAsset` réenregistre une telle ressource au format 1.1. Les lecteurs antérieurs à CyNTC 0.3.0 refusent les fichiers au format 2.0.
+
+`kGridFlagWrapX` et `kGridFlagWrapY` signalent un axe sur lequel la texture [se répète](doc:encode#repeat). Ne changez pas les indicateurs d’une ressource encodée : encodez de nouveau la texture.
 
 ## Regroupements à MLP partagé {#cluster}
 

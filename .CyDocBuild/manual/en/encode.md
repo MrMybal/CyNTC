@@ -5,7 +5,7 @@ description: Produce a .cntc asset, a quality report and a decoded preview.
 section: Guides
 parent: overview
 order: 20
-revision: 2
+revision: 3
 ---
 
 ## Your first asset {#first-asset}
@@ -37,6 +37,12 @@ build/cyntc-encode --input albedo.png --channels 4 --input normal.png --channels
 `--channels N` keeps the first N channels of the file, whatever its format: 1 reads red, 2 read red and green. To keep others, name them with `--swizzle` after the input: `--swizzle a` for the alpha, `--swizzle bg` for blue then green. It also sets the channel count.
 
 Use [JSON configuration](doc:configuration#textures) to set per-texture color spaces, target formats and loss weights. `--mips 1` keeps the base level (default); `--mips 0` generates the full supported chain down to 4×4. A positive value limits the number of levels.
+
+## Textures that repeat {#repeat}
+
+Add `--wrap xy` for a texture made to be tiled, such as a floor or a wall; `--wrap x` or `--wrap y` when it repeats along one axis only. The opposite edges are then trained as neighbors: a tiled surface shows no seam, and the border of a virtual texture tile holds the pixels of the opposite edge. In JSON, use `wrap_x` and `wrap_y`; in C++, `EncodeConfig::wrap_x` and `wrap_y`.
+
+Leave the default, `none`, for a texture that is not tiled: its opposite edges have nothing in common. The choice is stored in the file; sample the result with a repeating sampler, or with `CYNTC_ADDRESS_REPEAT` for filtered inline sampling.
 
 ## Storage and reports {#reports}
 

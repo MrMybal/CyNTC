@@ -1,7 +1,7 @@
 # CyNTC build manifest
 
 What an engine that compiles CyNTC's sources itself (Cyngine does: it does not read CyNTC's CMake)
-needs to know. Kept up to date with every release; this one describes **CyNTC 0.2.2**, checked on
+needs to know. Kept up to date with every release; this one describes **CyNTC 0.3.0**, checked on
 **CyNNL 0.4.2** (or later).
 
 ## Libraries and sources
@@ -19,8 +19,8 @@ generated except the SPIR-V (§3) and, when the SPIR-V is embedded, its headers.
 
 The engine's runtime needs `cyntc_core` + `cyntc_runtime` only.
 
-Tests: `tests/cpu/*.cpp` (`cyntc-tests-cpu`, 31 cases, no GPU) and `tests/vulkan/*.cpp`
-(`cyntc-tests-vulkan`, 32 cases; `CYNTC_TEST_FORCE_COMMON=1` forces the path without cooperative
+Tests: `tests/cpu/*.cpp` (`cyntc-tests-cpu`, 38 cases, no GPU) and `tests/vulkan/*.cpp`
+(`cyntc-tests-vulkan`, 36 cases; `CYNTC_TEST_FORCE_COMMON=1` forces the path without cooperative
 operations, `CYNTC_TEST_SHADER_LIBRARY=1` reads the SPIR-V from the build's folder). Benchmark:
 `benchmarks/bench_main.cpp` (optional).
 

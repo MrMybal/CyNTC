@@ -4,12 +4,12 @@ title: CyNTC
 description: Neural texture compression for C++ applications and rendering engines.
 section: Guides
 order: 0
-revision: 2
+revision: 3
 ---
 
 ## What CyNTC does {#purpose}
 
-CyNTC 0.2.2 encodes textures into a `.cntc` container containing latent grids and a small multilayer perceptron (MLP). It packs one or more textures, with a combined total of 1–16 channels, into a shared neural representation. Mipmaps, quantized weights and optional BC7 hints travel with the asset.
+CyNTC 0.3.0 encodes textures into a `.cntc` container containing latent grids and a small multilayer perceptron (MLP). It packs one or more textures, with a combined total of 1–16 channels, into a shared neural representation. Mipmaps, quantized weights and optional BC7 hints travel with the asset.
 
 The encoder is written in C++20. CPU encoding and reference decoding work without Vulkan, Python, PyTorch or CUDA. The optional GPU encoder uses Vulkan 1.3 compute and Slang automatic differentiation.
 

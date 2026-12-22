@@ -5,7 +5,7 @@ description: Choose per-texture channels, color spaces and encoding settings in 
 section: Guides
 parent: encode
 order: 30
-revision: 2
+revision: 3
 ---
 
 ## Texture configuration {#textures}
@@ -36,6 +36,8 @@ Each source contributes 1–4 channels: the first `channels` of the file, or tho
 
 Use `sRGB` for color, `Linear` for linear data, `NormalXY` for two-channel normals and `HDR_Log` for the HDR transform. Desktop format names include `BC1`, `BC3`, `BC4`, `BC5`, `BC6H`, `BC7` and `None`. ARM targets include `ASTC_4x4`, `ASTC_6x6` and `None`.
 
+`HDR_Log` textures hold values above 1, which only `BC6H` stores: set `desktop_format` to `BC6H` and `arm_format` to `None`, or both to `None` for direct sampling. The encoder refuses the other combinations, and so do Modes B and C at run time. The defaults, `BC7` and `ASTC_4x4`, are therefore refused for `HDR_Log`.
+
 These settings describe the packed textures and intended reconstruction formats. They do not prove that the current GPU can sample every format. Query hardware support before creating or sampling a compressed image.
 
 ## Network and training settings {#training}
@@ -46,6 +48,7 @@ These settings describe the packed textures and intended reconstruction formats.
 | `grid0_channels`, `grid1_channels` | Latent feature counts; use multiples of four within the supported 4–16 range |
 | `grid0_scale_log2`, `grid1_scale_log2` | Latent grid downscale powers; defaults 2 and 4 |
 | `pos_encoding_dims` | Positional features, 8 or 16 |
+| `wrap_x`, `wrap_y` | `true` when the texture [repeats](doc:encode#repeat) along that axis; default `false` |
 | `num_steps`, `batch_size` | Explicit budgets; zero selects preset defaults |
 | `lr_latent`, `lr_mlp` | Latent and MLP learning rates |
 | `seed` | Training seed; default 1337 |

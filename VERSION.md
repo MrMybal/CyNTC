@@ -1,6 +1,31 @@
-# CyNTC 0.2.2
+# CyNTC 0.3.0
 
 This source snapshot uses the version declared in `CMakeLists.txt`. It is distributed as source; no binary release is linked from the README and no stability designation is established by this version number.
+
+## Changes in 0.3.0
+
+End of the audit of 2026-12-22 (numbers in brackets). **New file format, 2.0.** Files of format 1.x are read as before, bit for bit on every path (checked on the CPU and on an RTX 3090); versions before 0.3.0 refuse the new files.
+
+**To re-encode, to benefit from it**
+
+- Any texture whose left or top edge matters [B3]: old files keep the old formula, and its defect.
+- Textures that are tiled (floors, walls), with `--wrap xy` [A1].
+
+**File format**
+
+- **Edges** [B3]: near the left and top edges, the latent grids were read with the wrong second cell, in the four places that read them. New files use the right formula; the CPU decoder and trainer now share one definition, and so do the GPU decoders and trainer. On a 64×64 image, the 2-pixel band at the left and the top goes from 24.8 to 29.0 dB, like the other two edges.
+- **Textures that repeat** [A1]: one flag per axis (`kGridFlagWrapX`, `kGridFlagWrapY`). The grids and the positional encoding go on across the edges in both trainers, in the CPU decoder and in Modes A, B and C; the border of a tile holds the pixels of the opposite edge. Options `--wrap none|x|y|xy` (CLI), `wrap_x` / `wrap_y` (JSON and `EncodeConfig`). Default: no repetition, as before.
+- The rules are in `CntcGridHeader::flags` (formerly `reserved`). An asset without flags is still written in format 1.1.
+
+**HDR** [B4]
+
+- `HDR_Log` with another block format than `BC6H` is refused, with a message, by the encoder and by Modes B and C: these formats keep [0, 1] and everything above was lost without a word. **The defaults of `InputTextureSpec` are concerned**: an `HDR_Log` texture needs `desktop_format` `BC6H` (or `None`) and `arm_format` `None`.
+- `toVkFormat` gives `VK_FORMAT_UNDEFINED` for these pairs. Old files that name such a format still load, and decode with `format_override = BC6H`.
+
+**API**
+
+- `CntcGpuAssetInfo` goes from 48 to 64 bytes (`grid_flags`): recompile the host shaders that import CyNTC's modules. `cyntcSampleGridBilinear` takes the flags.
+- New header `cyntc/core/grid_sampling.hpp`; `keepsHdr(format)` in `format.hpp`.
 
 ## Changes in 0.2.2
 
@@ -39,8 +64,6 @@ Fixes of the audit of 2026-12-22 (numbers in brackets). The `.cntc` format does 
 
 - **CyNNL 0.4.2 or later** (CI pinned to `5efc128`): `cynnl/core/file_io.hpp` and the order of the CPU sums. An engine that compiles CyNNL itself adds `src/core/file_io.cpp`.
 - `cyntc_hw_sample_verify.slang`, a test program, moved from `shaders/runtime` to `tests/vulkan/shaders`.
-
-**Known, not fixed**: the reading formula of the latent grids [B3, A1] and HDR textures in ASTC and BC7 [B4] wait for a decision on the format.
 
 ## Changes in 0.2.1
 

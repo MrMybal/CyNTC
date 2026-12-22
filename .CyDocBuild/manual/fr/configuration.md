@@ -5,7 +5,7 @@ description: Définir les canaux, espaces colorimétriques et paramètres d’en
 section: Guides
 parent: encode
 order: 30
-sourceRevision: 2
+sourceRevision: 3
 ---
 
 ## Configuration des textures {#textures}
@@ -36,6 +36,8 @@ Chaque source fournit de 1 à 4 canaux : les `channels` premiers du fichier, ou 
 
 Utilisez `sRGB` pour la couleur, `Linear` pour les données linéaires, `NormalXY` pour les normales à deux canaux et `HDR_Log` pour la transformation HDR. Les formats de bureau comprennent `BC1`, `BC3`, `BC4`, `BC5`, `BC6H`, `BC7` et `None`. Les cibles ARM comprennent `ASTC_4x4`, `ASTC_6x6` et `None`.
 
+Les textures `HDR_Log` contiennent des valeurs supérieures à 1, que seul `BC6H` conserve : réglez `desktop_format` sur `BC6H` et `arm_format` sur `None`, ou les deux sur `None` pour l’échantillonnage direct. L’encodeur refuse les autres combinaisons, tout comme les modes B et C à l’exécution. Les valeurs par défaut, `BC7` et `ASTC_4x4`, sont donc refusées pour `HDR_Log`.
+
 Ces paramètres décrivent les textures regroupées et les formats de reconstruction visés. Ils ne prouvent pas que le GPU courant peut échantillonner tous ces formats. Interrogez le support matériel avant de créer ou d’échantillonner une image compressée.
 
 ## Réseau et entraînement {#training}
@@ -46,6 +48,7 @@ Ces paramètres décrivent les textures regroupées et les formats de reconstruc
 | `grid0_channels`, `grid1_channels` | Nombres de caractéristiques latentes ; utiliser des multiples de quatre dans la plage prise en charge de 4 à 16 |
 | `grid0_scale_log2`, `grid1_scale_log2` | Puissances de réduction des grilles ; valeurs par défaut 2 et 4 |
 | `pos_encoding_dims` | Caractéristiques positionnelles : 8 ou 16 |
+| `wrap_x`, `wrap_y` | `true` si la texture [se répète](doc:encode#repeat) sur cet axe ; `false` par défaut |
 | `num_steps`, `batch_size` | Budgets explicites ; zéro sélectionne les préréglages |
 | `lr_latent`, `lr_mlp` | Taux d’apprentissage des grilles et du MLP |
 | `seed` | Graine d’entraînement ; 1337 par défaut |

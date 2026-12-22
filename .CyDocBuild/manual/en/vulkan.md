@@ -6,7 +6,7 @@ section: API
 kind: api
 parent: integration
 order: 60
-revision: 2
+revision: 3
 ---
 
 ## Device ownership and capabilities {#device}
@@ -25,7 +25,7 @@ Mode A writes into a caller-provided output storage buffer. Set output dimension
 
 ## Tile and full-texture reconstruction {#tiles}
 
-`TileDecompressor` fuses latent sampling, neural inference and block encoding. Its tile primitive, `cmdDecompressTileToBlocks`, records work into the caller's command buffer. `TileDecompressParams` selects texture/mip, pixel origin, block counts, destination offsets/stride, format override, backend and hint use. Block dimensions depend on the chosen format: 4×4 for BCn and ASTC 4×4, 6×6 for ASTC 6×6.
+`TileDecompressor` fuses latent sampling, neural inference and block encoding. Its tile primitive, `cmdDecompressTileToBlocks`, records work into the caller's command buffer. `TileDecompressParams` selects texture/mip, pixel origin, block counts, destination offsets/stride, format override, backend and hint use. Block dimensions depend on the chosen format: 4×4 for BCn and ASTC 4×4, 6×6 for ASTC 6×6. A tile may start before the texture or end after it, to hold a border: the pixels there are those of the edge, or those of the opposite edge for a texture that [repeats](doc:encode#repeat). `HDR_Log` textures are written in `BC6H` only; the other formats are refused.
 
 For Mode C, call `decompressFullTextureToImage(gpuAsset, options, queue, pool, image, &time_ms, &error)`. `FullDecompressOptions` selects a texture, mip range and format/backend overrides. `decompressMipToBlockBuffer` returns host-readable blocks for a selected region, useful when validating ASTC output on a device without ASTC sampling.
 

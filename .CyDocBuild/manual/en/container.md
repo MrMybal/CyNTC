@@ -6,7 +6,7 @@ section: API
 kind: api
 parent: integration
 order: 50
-revision: 2
+revision: 3
 ---
 
 ## Load and validate an asset {#load}
@@ -42,6 +42,12 @@ const auto pixels = cyntc::decodeMipCpu(
 `CntcAsset` contains the file header, packed texture descriptors, mip/grid metadata, MLP headers and payload, latent data and optional chunks. `findMlp(mlp_id)` looks up the model referenced by an asset. `effectiveBpp()`, `equivalentDesktopBpp()` and `equivalentArmBpp()` expose size comparisons.
 
 Use the serializer instead of writing raw C++ object memory. Preserve optional chunks and the MLP/channel metadata when transforming assets. `BCH7` is an optional BC7 reconstruction hint chunk; it is not required for basic neural decoding.
+
+## Format versions {#versions}
+
+`grid_header.flags` (`cyntc::GridFlags`) records how the latent grids are read: the network was trained with these rules, so every decoder follows them. The encoder writes format 2.0. Files of format 1.x are still read, with the rules they were trained with, and `serializeAsset` saves such an asset in format 1.1 again. Readers older than CyNTC 0.3.0 refuse format 2.0 files.
+
+`kGridFlagWrapX` and `kGridFlagWrapY` mark an axis along which the texture [repeats](doc:encode#repeat). Do not change the flags of an encoded asset: encode the texture again.
 
 ## Shared MLP clusters {#cluster}
 

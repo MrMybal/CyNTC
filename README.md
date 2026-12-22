@@ -13,7 +13,7 @@
     <td width="300" align="right" valign="top">
       <sub>Library license</sub><br>
       <a href="LICENSE"><strong>MIT</strong></a><br>
-      <a href="VERSION.md"><strong>0.2.2</strong></a><br>
+      <a href="VERSION.md"><strong>0.3.0</strong></a><br>
       <strong>SOURCE SNAPSHOT</strong><br>
       <sub>C++20 · CPU / optional Vulkan</sub>
     </td>
@@ -24,7 +24,7 @@
 
 **CyNTC** is an engine-agnostic neural texture compression library for C++ applications and rendering engines. Encode images or PBR material packs into a `.cntc` asset, then reconstruct their channels with the CPU reference decoder or the Vulkan runtime.
 
-> **0.2.2 · Source snapshot**
+> **0.3.0 · Source snapshot**
 >
 > Build from source using the instructions below. Read the [version notes and limitations](VERSION.md) and use the [issue tracker](https://github.com/MrMybal/CyNTC/issues) for feedback. Hardware support and reconstruction quality depend on the selected backend and workload.
 

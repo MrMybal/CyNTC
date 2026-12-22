@@ -6,7 +6,7 @@ section: API
 kind: api
 parent: integration
 order: 60
-sourceRevision: 2
+sourceRevision: 3
 ---
 
 ## Propriété du périphérique et capacités {#device}
@@ -25,7 +25,7 @@ Le mode A écrit dans un tampon de stockage fourni par l’appelant. Définissez
 
 ## Reconstruction par tuiles ou texture entière {#tiles}
 
-`TileDecompressor` fusionne l’échantillonnage latent, l’inférence neuronale et l’encodage des blocs. Sa primitive `cmdDecompressTileToBlocks` enregistre le travail dans le tampon de commandes de l’appelant. `TileDecompressParams` sélectionne texture et mip, origine en pixels, nombres de blocs, offsets et pas de destination, formats imposés, implémentation et utilisation des indications. Les blocs dépendent du format : 4×4 pour BCn et ASTC 4×4, 6×6 pour ASTC 6×6.
+`TileDecompressor` fusionne l’échantillonnage latent, l’inférence neuronale et l’encodage des blocs. Sa primitive `cmdDecompressTileToBlocks` enregistre le travail dans le tampon de commandes de l’appelant. `TileDecompressParams` sélectionne texture et mip, origine en pixels, nombres de blocs, offsets et pas de destination, formats imposés, implémentation et utilisation des indications. Les blocs dépendent du format : 4×4 pour BCn et ASTC 4×4, 6×6 pour ASTC 6×6. Une tuile peut commencer avant la texture ou finir après, pour contenir une bordure : les pixels y sont ceux du bord, ou ceux du bord opposé pour une texture qui [se répète](doc:encode#repeat). Les textures `HDR_Log` ne s’écrivent qu’en `BC6H` ; les autres formats sont refusés.
 
 Pour le mode C, appelez `decompressFullTextureToImage(gpuAsset, options, queue, pool, image, &time_ms, &error)`. `FullDecompressOptions` sélectionne la texture, la plage de mips et les formats et implémentations imposés. `decompressMipToBlockBuffer` renvoie des blocs lisibles par le CPU pour une région donnée, ce qui aide à valider une sortie ASTC sur un périphérique sans échantillonnage ASTC.
 
