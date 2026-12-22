@@ -49,6 +49,9 @@ std::string pathToUtf8(const std::filesystem::path& path);
 std::filesystem::path pathFromUtf8(std::string_view utf8);
 
 // Reads/writes a whole file through std::filesystem::path (wide paths on Windows).
+// A save is all or nothing: the bytes go to a temporary file beside `path`, which then takes its name.
+// On failure the previous file is untouched. On Windows a file held open by another program cannot be
+// replaced: the call tries for about half a second, then fails.
 IoResult readFileBytes(const std::filesystem::path& path, std::vector<uint8_t>& out_bytes);
 IoResult writeFileBytes(const std::filesystem::path& path, const void* data, size_t size);
 IoResult serializeAsset(const CntcAsset& asset, std::vector<uint8_t>& out_bytes);

@@ -1,6 +1,8 @@
 #include <cyntc/core/container.hpp>
 #include <cyntc/core/bc7_hints.hpp>
 
+#include <cynnl/core/file_io.hpp>
+
 #include <algorithm>
 #include <cstring>
 #include <fstream>
@@ -695,14 +697,9 @@ IoResult readFileBytes(const std::filesystem::path& path, std::vector<uint8_t>& 
 }
 
 IoResult writeFileBytes(const std::filesystem::path& path, const void* data, size_t size) {
-    std::ofstream ofs(path, std::ios::binary | std::ios::trunc);
-    if (!ofs) {
-        return {false, "Failed to open output file for writing: " + pathToUtf8(path)};
-    }
-    ofs.write(static_cast<const char*>(data), static_cast<std::streamsize>(size));
-    ofs.close();
-    if (!ofs) {
-        return {false, "Failed writing bytes to: " + pathToUtf8(path)};
+    const auto status = cynnl::writeFileAtomically(path, {static_cast<const uint8_t*>(data), size});
+    if (!status.ok()) {
+        return {false, "Failed to write " + pathToUtf8(path) + ": " + status.message};
     }
     return {true, {}};
 }

@@ -3,7 +3,11 @@
 #include <cyntc/core/container.hpp>
 #include <cyntc/core/format.hpp>
 
+#include "scratch_dir.hpp"
+
 #include <cstring>
+#include <fstream>
+#include <iterator>
 #include <vector>
 
 TEST_CASE("FP16 deterministic conversion round-trip") {
@@ -13,6 +17,43 @@ TEST_CASE("FP16 deterministic conversion round-trip") {
         const float back = cyntc::halfToFloat(h);
         CHECK(back == doctest::Approx(v).epsilon(1e-3));
     }
+}
+
+TEST_CASE("Saving a file never damages the one it replaces") {
+    const cyntc::test::ScratchDir dir;
+    const auto path = dir.path / cyntc::pathFromUtf8("mat\xC3\xA9riau.cntc"); // "materiau" with an acute accent
+    const std::vector<uint8_t> before(200000, uint8_t{0x11}), after(50000, uint8_t{0x22});
+    REQUIRE(cyntc::writeFileBytes(path, before.data(), before.size()).ok);
+
+    // A reader that opened the file before the save finds what it opened: the file is replaced, not
+    // emptied and filled again. That is also what is left of it when the disk is full or the machine
+    // stops during the save.
+    std::ifstream reader(path, std::ios::binary);
+    REQUIRE(reader.good());
+    const auto during = cyntc::writeFileBytes(path, after.data(), after.size());
+    const std::vector<char> seen((std::istreambuf_iterator<char>(reader)), std::istreambuf_iterator<char>());
+    reader.close();
+    REQUIRE(seen.size() == before.size());
+    CHECK(std::memcmp(seen.data(), before.data(), before.size()) == 0);
+
+    // Windows refuses to replace a file held open: the save says so and the old file stays.
+    std::vector<uint8_t> now;
+    REQUIRE(cyntc::readFileBytes(path, now).ok);
+    CHECK(now == (during.ok ? after : before));
+    if (!during.ok) CHECK(during.error.find(cyntc::pathToUtf8(path)) != std::string::npos);
+
+    REQUIRE(cyntc::writeFileBytes(path, after.data(), after.size()).ok);
+    REQUIRE(cyntc::readFileBytes(path, now).ok);
+    CHECK(now == after);
+    REQUIRE(cyntc::writeFileBytes(path, nullptr, 0).ok); // an empty file is a file
+    REQUIRE(cyntc::readFileBytes(path, now).ok);
+    CHECK(now.empty());
+
+    // Nothing else is left behind, even after a failure (the target is a folder; the folder is missing).
+    std::filesystem::create_directory(dir.path / "folder");
+    CHECK_FALSE(cyntc::writeFileBytes(dir.path / "folder", after.data(), after.size()).ok);
+    CHECK_FALSE(cyntc::writeFileBytes(dir.path / "missing" / "a.cntc", after.data(), after.size()).ok);
+    CHECK(dir.entryCount() == 2u);
 }
 
 TEST_CASE("CNTC container binary round-trip, alignment, shared MLP bank, and CRC32 validation") {
